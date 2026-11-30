@@ -89,7 +89,7 @@ function renderList() {
   app.querySelectorAll('[data-open]').forEach(button => button.onclick = () => renderStop(button.dataset.open));
 }
 async function addStop(title, date, lat, lon) {
-  DB.stops.push({id:uid(), title, date, lat, lon, notes:'', docs:[], tips:[], nearby:null});
+  DB.stops.push({id:uid(), title, date, lat, lon, notes:'', docs:[], tips:[], nearby:null, customPlaces:[]});
   await save(); renderList();
 }
 
@@ -155,13 +155,34 @@ async function fetchNearby(stop, radius) {
 }
 function tabNear(stop) {
   const box=$('#tab');
+  stop.customPlaces ||= [];
+  const categoryNames={interesting:'Fora do óbvio', food:'Alimentação', wc:'Banheiro', other:'Outro'};
+  const safeLink=value=>{try{const url=new URL(value);return ['http:','https:'].includes(url.protocol)?url.href:'';}catch{return '';}};
+  const renderCustom=()=>stop.customPlaces.map(place=>{
+    const link=safeLink(place.link);
+    return `<div class="card"><b>📌 ${esc(place.name)}</b> <small>· ${esc(categoryNames[place.category]||'Outro')}</small>${place.note?`<br><small>${esc(place.note)}</small>`:''}${link?`<br><a target="_blank" rel="noopener noreferrer" href="${esc(link)}">Abrir link ou mapa</a>`:''}<br><button class="small sec" data-custom-rm="${place.id}" aria-label="Excluir ${esc(place.name)}">Remover</button></div>`;
+  }).join('')||'<p class="muted">Você ainda não adicionou lugares.</p>';
+  const bindCustom=()=>{
+    $('#addCustomPlace').onclick=async()=>{
+      const name=$('#customPlaceName').value.trim();
+      if(!name){$('#customPlaceMsg').textContent='Digite o nome do lugar.';return;}
+      const rawLink=$('#customPlaceLink').value.trim(), link=rawLink?safeLink(rawLink):'';
+      if(rawLink&&!link){$('#customPlaceMsg').textContent='O link deve começar com http:// ou https://.';return;}
+      stop.customPlaces.push({id:uid(),name,category:$('#customPlaceCategory').value,note:$('#customPlaceNote').value.trim(),link});
+      await save();tabNear(stop);
+    };
+    box.querySelectorAll('[data-custom-rm]').forEach(button=>button.onclick=async()=>{
+      stop.customPlaces=stop.customPlaces.filter(place=>place.id!==button.dataset.customRm);
+      await save();tabNear(stop);
+    });
+  };
   const show = nearby => {
     const list=(items,icon)=>items.map(item=>`<div class="card">${icon} <b>${esc(item.name)}</b> <small>(${esc(item.kind)})</small><br><small>${item.d} m · ${esc(item.hours)} ${item.fee==='yes'?'· pago':''}</small><br><a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${item.lat},${item.lon}">Abrir no mapa</a></div>`).join('')||'<p class="muted">Nada encontrado.</p>';
-    box.innerHTML=`<p class="muted">Atualizado em ${new Date(nearby.at).toLocaleString('pt-BR')}</p><button id="ref" class="sec">Atualizar (precisa de internet)</button><h3>🌿 Fora do óbvio</h3>${list(nearby.gems,'✨')}<h3>🍽️ Comer</h3>${list(nearby.food,'🍴')}<h3>🚻 Banheiros</h3>${list(nearby.wc,'🚻')}`;
-    $('#ref').onclick=load;
+    box.innerHTML=`<div class="card"><h3>Adicionar um lugar</h3><p class="muted">Salve uma dica sua; ela ficará disponível offline neste aparelho.</p><input id="customPlaceName" maxlength="120" placeholder="Nome do lugar"><select id="customPlaceCategory"><option value="interesting">Fora do óbvio</option><option value="food">Alimentação</option><option value="wc">Banheiro</option><option value="other">Outro</option></select><textarea id="customPlaceNote" maxlength="500" rows="2" placeholder="Anotação (opcional)"></textarea><input id="customPlaceLink" type="url" placeholder="Link de mapa ou avaliação (opcional)"><button id="addCustomPlace">Salvar lugar</button><small id="customPlaceMsg" class="muted"></small></div><h3>Meus lugares (${stop.customPlaces.length})</h3>${renderCustom()}<hr><p class="muted">Lugares encontrados online · ${nearby?`Atualizado em ${new Date(nearby.at).toLocaleString('pt-BR')}`:'sem dados guardados'}</p><button id="ref" class="sec">${nearby?'Atualizar lugares próximos (internet)':'Buscar sugestões próximas (internet)'}</button><p id="nearbyStatus" class="muted"></p><h3>🌿 Fora do óbvio</h3>${nearby?list(nearby.gems,'✨'):'<p class="muted">Conecte-se à internet para buscar sugestões.</p>'}<h3>🍽️ Comer</h3>${nearby?list(nearby.food,'🍴'):'<p class="muted">Conecte-se à internet para buscar sugestões.</p>'}<h3>🚻 Banheiros</h3>${nearby?list(nearby.wc,'🚻'):'<p class="muted">Conecte-se à internet para buscar sugestões.</p>'}`;
+    bindCustom();$('#ref').onclick=load;
   };
-  const load=async()=>{box.innerHTML='<p class="muted">Buscando lugares próximos…</p>';try{stop.nearby=await fetchNearby(stop,800);await save();show(stop.nearby);}catch{box.innerHTML='<p class="muted">Sem internet ou serviço indisponível.</p>';if(stop.nearby)show(stop.nearby);}};
-  stop.nearby?show(stop.nearby):load();
+  const load=async()=>{const button=$('#ref');if(button){button.disabled=true;button.textContent='Buscando…';}try{stop.nearby=await fetchNearby(stop,800);await save();show(stop.nearby);}catch{if(button){button.disabled=false;button.textContent='Tentar buscar novamente';}const status=$('#nearbyStatus');if(status)status.textContent='Não foi possível buscar agora. Seus lugares salvos continuam disponíveis.';}};
+  show(stop.nearby);
 }
 function tabTips(stop) {
   $('#tab').innerHTML=`<div class="card"><input id="tn" placeholder="Nome do lugar"><input id="tl" placeholder="Link do mapa ou avaliação (opcional)"><textarea id="tt" rows="2" placeholder="Por que vale a pena?"></textarea><button id="ta">Adicionar dica</button></div>
