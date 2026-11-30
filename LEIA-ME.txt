@@ -9,28 +9,29 @@ A mensagem de configuração incluiu a senha de conexão direta do banco. Troque
 - O SQL cria a tabela com acesso restrito à conta autenticada e um bucket privado para anexos.
 - Em Authentication > URL Configuration, defina Site URL como o endereço do GitHub Pages.
 - Adicione o endereço do GitHub Pages à lista Redirect URLs. Exemplo: https://SEU-USUARIO.github.io/SEU-REPOSITORIO/**
-- Em Authentication > Providers, confira se Email está ativado. O app envia link de acesso por e-mail.
-- Se o envio falhar, a tela agora mostra a mensagem retornada pelo Supabase. Verifique primeiro se o endereço HTTPS completo do GitHub Pages está em Authentication > URL Configuration > Redirect URLs e se Site URL está configurada.
-- Se a mensagem mencionar SMTP, e-mail ou limite de envio, confira o serviço de e-mail no Supabase. O SMTP padrão pode limitar o envio ou os destinatários; configure um SMTP próprio para uso contínuo.
-- Confirme também se URL do projeto e chave publicável no app correspondem ao mesmo projeto Supabase.
+- Em Authentication > Providers (ou Sign In / Providers), ative Anonymous Sign-Ins / acesso anônimo. O nome exato pode variar na interface do Supabase.
+- Não é necessário configurar envio de e-mail para o acesso automático anônimo.
+- Confirme que a URL do projeto e a chave publicável no app correspondem ao mesmo projeto Supabase.
+- As regras RLS do SQL limitam cada usuário aos próprios dados; não desative o RLS nem torne o bucket público.
 
 2. PUBLICAR NO GITHUB PAGES
 - Envie index.html, app.js, sw.js e manifest.json para a raiz do repositório, substituindo os arquivos antigos.
-- No celular ou computador, abra o endereço HTTPS publicado. O app abre primeiro com os dados locais; a conexão com o Supabase é carregada em segundo plano.
-- Se quiser sincronizar, use “Entrar na nuvem” dentro do app, informe seu e-mail e abra o link recebido. Use a mesma conta em cada aparelho.
-- Se ainda aparecer uma versão antiga, feche a página, reabra-a com internet e atualize. Se necessário, remova o app da tela inicial e adicione-o novamente; não limpe os dados do site para evitar apagar o roteiro.
+- No celular ou computador, abra o endereço HTTPS publicado. O app abre primeiro com os dados locais e tenta conectar ao Supabase em segundo plano, sem pedir e-mail nem exigir clique para entrar na nuvem.
+- O primeiro acesso online cria uma conta anônima por navegador/aparelho. Deixe o app aberto enquanto aparece “Sincronizado”.
+- Se aparecer “Ative acesso anônimo no Supabase”, habilite Anonymous Sign-Ins em Authentication > Providers e recarregue o app.
+- Se ainda aparecer uma versão antiga, feche a página, reabra-a com internet e atualize. Não limpe os dados do site, pois isso pode remover a sessão anônima e os dados locais.
 
 3. PRIMEIRA SINCRONIZAÇÃO E DADOS ANTIGOS
 - O app mescla as paradas locais deste aparelho com as da nuvem após o primeiro acesso.
 - Faça a primeira entrada no aparelho que já tem o roteiro mais completo. Mantenha a página aberta enquanto aparece “Sincronizado”.
-- Abra o mesmo link em outro aparelho e entre com o mesmo e-mail.
-- Os dados existentes só no navegador de outros aparelhos não são automaticamente copiados até que você entre e sincronize nesse aparelho também.
+- Importante: o acesso anônimo identifica somente aquele navegador/aparelho. Um aparelho diferente recebe outro usuário anônimo e não vê o roteiro deste aparelho. Isso é necessário para manter o banco privado; sincronizar o mesmo roteiro entre aparelhos exige associar uma conta permanente ou usar um fluxo de pareamento seguro.
+- Os dados já existentes só no navegador são enviados para o usuário anônimo criado nesse mesmo navegador quando ele se conecta.
 
 4. USO OFFLINE
-- Depois de abrir online e entrar uma vez, o roteiro e arquivos já baixados ficam guardados no aparelho.
-- Sem internet, alterações ficam locais e sincronizam quando a conexão voltar. O indicador informa se a sincronização foi concluída.
+- Depois de abrir online uma vez, o roteiro e arquivos já baixados ficam guardados no aparelho.
+- Sem internet, alterações ficam locais e sincronizam quando a conexão voltar, desde que o acesso anônimo daquele navegador continue salvo.
 - A busca de endereço, sugestões próximas, fotos online e o mapa precisam de internet.
-- Use o botão “Sincronizar” para solicitar uma sincronização manual.
+- O botão “Sincronizar” solicita uma tentativa manual; a conexão e o envio normais começam automaticamente.
 
 NOTAS
 - A chave publicável fica no código do navegador; isso é esperado. A segurança depende das regras RLS criadas pelo SQL. Nunca publique service_role ou senha do banco.

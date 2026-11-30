@@ -27,7 +27,7 @@ const kvDelete = key => idb('readwrite', store => store.delete(key));
 // a senha do banco e service_role nunca devem ser incluídas neste app.
 const SUPABASE_URL = 'https://hkwqispdafpncvjjwjoh.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_MEQwY-z90SwyXZvZNwtYHw_TCGDUDIw';
-let CLOUD = null, cloudUser = null, cloudBusy = false, localOnly = false;
+let CLOUD = null, cloudUser = null, cloudBusy = false, localOnly = false, cloudStarting = false, authListenerRegistered = false;
 let DB = {stops:[]};
 let saveQueue = Promise.resolve();
 function setSaveStatus(message, error = false) {
@@ -71,26 +71,49 @@ function loadSupabaseLibrary() {
     document.head.appendChild(script);
   });
 }
-async function startCloud(oldMeta, stored) {
+async function startCloud() {
+  if (cloudStarting || cloudUser) return;
+  cloudStarting = true;
   try {
     const available = await loadSupabaseLibrary();
     if (!available) {
       localOnly = true;
-      setSaveStatus('Modo offline · sincronização indisponível');
+      setSaveStatus(navigator.onLine ? 'Nuvem indisponível · dados locais preservados' : 'Offline · dados salvos neste aparelho');
       return;
     }
-    CLOUD = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
-    CLOUD.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_IN' && session?.user) activateCloud(session.user);
-      if (event === 'SIGNED_OUT') { cloudUser = null; localOnly = true; renderList(); setSaveStatus('Modo offline · somente neste aparelho'); }
-    });
+    CLOUD ||= window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
+    if (!authListenerRegistered) {
+      CLOUD.auth.onAuthStateChange((event, session) => {
+        if ((event === 'SIGNED_IN' || event === 'INITIAL_SESSION') && session?.user) setTimeout(() => activateCloud(session.user), 0);
+        if (event === 'SIGNED_OUT') { cloudUser = null; localOnly = true; setSaveStatus('Offline · dados salvos neste aparelho'); }
+      });
+      authListenerRegistered = true;
+    }
+    setSaveStatus('Conectando à nuvem automaticamente…');
     const result = await withTimeout(CLOUD.auth.getSession(), 8000, 'Tempo limite ao verificar a sessão');
-    const session = result?.data?.session;
-    if (session?.user) activateCloud(session.user);
-    else setSaveStatus('Salvo neste aparelho · entre na nuvem para sincronizar');
+    let session = result?.data?.session;
+    if (!session?.user) {
+      if (!navigator.onLine) {
+        localOnly = true;
+        setSaveStatus('Offline · dados salvos neste aparelho');
+        return;
+      }
+      const {data, error} = await withTimeout(CLOUD.auth.signInAnonymously(), 15000, 'Tempo limite ao criar acesso automático');
+      if (error) throw error;
+      session = data?.session;
+    }
+    if (session?.user) await activateCloud(session.user);
+    else setSaveStatus('Nuvem indisponível · dados locais preservados', true);
   } catch (error) {
-    console.warn('Sincronização em nuvem indisponível; o app segue em modo local:', error);
-    setSaveStatus('Salvo neste aparelho · nuvem indisponível');
+    console.warn('Conexão automática com a nuvem falhou; o app segue em modo local:', error);
+    const detail = String(error?.message || '');
+    if (/anonymous|disabled|signups.*disabled/i.test(detail)) {
+      setSaveStatus('Ative acesso anônimo no Supabase para conectar automaticamente', true);
+    } else {
+      setSaveStatus('Nuvem indisponível · dados locais preservados', true);
+    }
+  } finally {
+    cloudStarting = false;
   }
 }
 async function startApp() {
@@ -104,35 +127,12 @@ async function startApp() {
     renderList(Boolean(oldMeta && !stored));
     setSaveStatus(stored ? 'Dados locais carregados' : 'Pronto para salvar neste aparelho');
     // A conexão remota é iniciada em segundo plano e não bloqueia a tela nem o uso offline.
-    startCloud(oldMeta, stored);
+    startCloud();
   } catch (error) {
     console.error('Falha ao abrir o armazenamento local:', error);
     setSaveStatus('Não foi possível abrir os dados salvos.', true);
     app.innerHTML = '<div class="card"><h3>O armazenamento demorou para responder</h3><p>Seus dados não foram apagados. Atualize a página e tente novamente. Se continuar, abra o mesmo endereço no navegador em que criou o roteiro e não limpe os dados do site.</p><button onclick="location.reload()">Tentar novamente</button></div>';
   }
-}
-function showCloudLogin(legacyDataFound=false) {
-  const hasLocal = DB.stops.length > 0;
-  app.innerHTML = `<div class="card"><h3>Entrar para sincronizar</h3><p class="muted">Use seu e-mail para receber um link seguro. A mesma conta permite acessar o roteiro em outros aparelhos.</p><label for="cloudEmail">E-mail</label><input id="cloudEmail" type="email" autocomplete="email" placeholder="voce@exemplo.com"><button id="sendMagic">Enviar link de acesso</button><p id="cloudMsg" class="muted" role="status"></p><hr><p class="muted">${hasLocal?'Há dados guardados neste aparelho. Após entrar, eles serão mesclados com os dados da nuvem.':'Você também pode continuar offline; nesse modo os dados ficam apenas neste aparelho.'}</p><button id="offlineMode" class="sec">Continuar offline neste aparelho</button>${legacyDataFound?'<p class="muted">Dados criptografados de uma versão antiga ainda podem estar no navegador, mas não são alterados.</p>':''}</div>`;
-  $('#sendMagic').onclick=async()=>{
-    const email=$('#cloudEmail').value.trim();
-    if(!email){$('#cloudMsg').textContent='Digite seu e-mail.';return;}
-    $('#sendMagic').disabled=true; $('#cloudMsg').textContent='Enviando link…';
-    try { const {error}=await CLOUD.auth.signInWithOtp({email,options:{emailRedirectTo:location.href}}); if(error)throw error; $('#cloudMsg').textContent='Link enviado. Abra o e-mail neste aparelho ou no aparelho em que deseja entrar.'; }
-    catch(error){
-      console.error('Falha ao enviar link de acesso pelo Supabase:',error);
-      const detail=String(error?.message||'Erro inesperado ao solicitar o link.');
-      const status=error?.status?` (código ${error.status})`:'';
-      const hint=/redirect|url|not allowed/i.test(detail)
-        ? ' Confira se o endereço HTTPS do GitHub Pages está em Authentication > URL Configuration > Redirect URLs.'
-        : /smtp|email|mail|rate|limit/i.test(detail)
-          ? ' Confira se o provedor Email está ativo e se o envio de e-mails está liberado no Supabase; o SMTP padrão pode limitar os destinatários.'
-          : ' Confira a URL do projeto, a chave publicável e Authentication > Providers > Email no Supabase.';
-      $('#cloudMsg').textContent=`Falha no Supabase${status}: ${detail}.${hint}`;
-      $('#sendMagic').disabled=false;
-    }
-  };
-  $('#offlineMode').onclick=()=>{localOnly=true;cloudUser=null;renderList(Boolean(legacyDataFound));setSaveStatus('Modo offline · somente neste aparelho');};
 }
 async function activateCloud(user) {
   if(!CLOUD || !user || (cloudUser?.id===user.id && cloudBusy)) return;
@@ -147,7 +147,7 @@ async function activateCloud(user) {
     await fetchCloudFiles();
     await kvSet('data-v5',JSON.parse(JSON.stringify(DB)));
     await syncCloud(true);
-    renderList(); setSaveStatus(`Sincronizado · ${user.email||'conta conectada'}`);
+    renderList(); setSaveStatus('Sincronizado automaticamente na nuvem');
   } catch(error) {
     console.error('Falha na sincronização inicial:',error);
     renderList(); setSaveStatus('Sem acesso à nuvem · dados locais preservados',true);
@@ -184,7 +184,7 @@ async function performCloudSync() {
   const payload=JSON.parse(JSON.stringify(DB));
   const {error}=await CLOUD.from('trip_data').upsert({user_id:user.id,payload,updated_at:new Date().toISOString()},{onConflict:'user_id'});
   if(error)throw error;
-  await kvSet('data-v5',payload); setSaveStatus(`Sincronizado · ${user.email||'conta conectada'}`);
+  await kvSet('data-v5',payload); setSaveStatus('Sincronizado automaticamente na nuvem');
 }
 
 function renderList(legacyDataFound = false) {
@@ -192,10 +192,8 @@ function renderList(legacyDataFound = false) {
   const header=document.querySelector('header');
   let account=$('#accountActions',header);
   if(!account){account=document.createElement('span');account.id='accountActions';account.style.cssText='display:flex;gap:6px;align-items:center';header.appendChild(account);}
-  account.innerHTML=cloudUser?`<button id="cloudSyncNow" class="small sec">Sincronizar</button><button id="cloudSignOut" class="small sec">Sair</button>`:`<button id="cloudSignIn" class="small sec">Entrar na nuvem</button>`;
+  account.innerHTML=cloudUser?`<span class="muted">☁️ Sincronização automática</span><button id="cloudSyncNow" class="small sec">Sincronizar</button>`:`<span class="muted">☁️ Conexão automática</span>`;
   $('#cloudSyncNow')?.addEventListener('click',()=>syncCloud(true).catch(()=>setSaveStatus('Falha ao sincronizar · dados locais preservados',true)));
-  $('#cloudSignOut')?.addEventListener('click',async()=>{await CLOUD.auth.signOut();cloudUser=null;localOnly=true;renderList();setSaveStatus('Modo offline · somente neste aparelho');});
-  $('#cloudSignIn')?.addEventListener('click',()=>{if(CLOUD)showCloudLogin();else setSaveStatus('Conecte-se à internet para entrar na nuvem',true);});
   const stops = [...DB.stops].sort((a,b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || ''));
   const legacyNotice = legacyDataFound ? '<div class="card"><b>Aviso sobre a versão anterior</b><p class="muted">Os dados antigos continuam guardados neste navegador, mas eram criptografados. Esta versão sem senha não consegue mostrá-los automaticamente; eles não foram apagados.</p></div>' : '';
   app.innerHTML = `${legacyNotice}<div class="card"><h3>Nova parada</h3>
@@ -445,4 +443,8 @@ function tabTips(stop) {
   $('#tab').querySelectorAll('[data-rm]').forEach(button=>button.onclick=async()=>{stop.tips=stop.tips.filter(tip=>tip.id!==button.dataset.rm);await save();renderStop(stop.id,'tips');});
 }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(()=>{});
+window.addEventListener('online', () => {
+  if (cloudUser) syncCloud().catch(() => setSaveStatus('Sincronização pendente · tentando novamente', true));
+  else startCloud();
+});
 startApp();
