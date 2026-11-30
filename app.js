@@ -56,38 +56,59 @@ function save() {
   });
   return saveQueue;
 }
+function withTimeout(promise, ms, label) {
+  return Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(label)), ms))]);
+}
+function loadSupabaseLibrary() {
+  if (window.supabase?.createClient) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const script = document.createElement('script');
+    script.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2';
+    script.async = true;
+    const timer = setTimeout(() => { script.remove(); resolve(false); }, 6000);
+    script.onload = () => { clearTimeout(timer); resolve(Boolean(window.supabase?.createClient)); };
+    script.onerror = () => { clearTimeout(timer); resolve(false); };
+    document.head.appendChild(script);
+  });
+}
+async function startCloud(oldMeta, stored) {
+  try {
+    const available = await loadSupabaseLibrary();
+    if (!available) {
+      localOnly = true;
+      setSaveStatus('Modo offline · sincronização indisponível');
+      return;
+    }
+    CLOUD = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
+    CLOUD.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_IN' && session?.user) activateCloud(session.user);
+      if (event === 'SIGNED_OUT') { cloudUser = null; localOnly = true; renderList(); setSaveStatus('Modo offline · somente neste aparelho'); }
+    });
+    const result = await withTimeout(CLOUD.auth.getSession(), 8000, 'Tempo limite ao verificar a sessão');
+    const session = result?.data?.session;
+    if (session?.user) activateCloud(session.user);
+    else setSaveStatus('Salvo neste aparelho · entre na nuvem para sincronizar');
+  } catch (error) {
+    console.warn('Sincronização em nuvem indisponível; o app segue em modo local:', error);
+    setSaveStatus('Salvo neste aparelho · nuvem indisponível');
+  }
+}
 async function startApp() {
   setSaveStatus('Carregando dados…');
+  // O pedido para manter os dados é opcional; nunca deve impedir a abertura do app.
+  try { navigator.storage?.persist?.().catch(() => {}); } catch {}
   try {
-    if (navigator.storage?.persist) {
-      const alreadyPersistent = await navigator.storage.persisted?.();
-      if (!alreadyPersistent) await navigator.storage.persist();
-    }
-    const oldMeta = await kvGet('meta');
-    const stored = await kvGet('data-v5');
+    const [oldMeta, stored] = await withTimeout(Promise.all([kvGet('meta'), kvGet('data-v5')]), 10000, 'Tempo limite ao abrir o armazenamento local');
     DB = stored && Array.isArray(stored.stops) ? stored : {stops:[]};
+    localOnly = true;
+    renderList(Boolean(oldMeta && !stored));
     setSaveStatus(stored ? 'Dados locais carregados' : 'Pronto para salvar neste aparelho');
-    if (window.supabase?.createClient) {
-      CLOUD = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
-      const {data:{session}} = await CLOUD.auth.getSession();
-      CLOUD.auth.onAuthStateChange((event, session) => {
-        if (event === 'SIGNED_IN' && session?.user) activateCloud(session.user);
-        if (event === 'SIGNED_OUT') { cloudUser = null; localOnly = true; renderList(); }
-      });
-      if (session?.user) {
-        await activateCloud(session.user);
-      } else {
-        showCloudLogin(Boolean(oldMeta && !stored));
-      }
-    } else {
-      localOnly = true;
-      renderList(Boolean(oldMeta && !stored));
-      setSaveStatus('Modo offline · somente neste aparelho');
-    }
+    // A conexão remota é iniciada em segundo plano e não bloqueia a tela nem o uso offline.
+    startCloud(oldMeta, stored);
   } catch (error) {
     console.error('Falha ao abrir o armazenamento local:', error);
     setSaveStatus('Não foi possível abrir os dados salvos.', true);
-    app.innerHTML = '<div class="card"><h3>Não foi possível abrir o armazenamento</h3><p>Abra o app pelo endereço HTTPS do GitHub Pages ou localhost. Não apague os dados do navegador antes de recuperar o acesso.</p></div>';
+    app.innerHTML = '<div class="card"><h3>O armazenamento demorou para responder</h3><p>Seus dados não foram apagados. Atualize a página e tente novamente. Se continuar, abra o mesmo endereço no navegador em que criou o roteiro e não limpe os dados do site.</p><button onclick="location.reload()">Tentar novamente</button></div>';
   }
 }
 function showCloudLogin(legacyDataFound=false) {

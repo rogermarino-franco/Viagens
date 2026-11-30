@@ -16,8 +16,9 @@ A mensagem de configuração incluiu a senha de conexão direta do banco. Troque
 
 2. PUBLICAR NO GITHUB PAGES
 - Envie index.html, app.js, sw.js e manifest.json para a raiz do repositório, substituindo os arquivos antigos.
-- No celular ou computador, abra o endereço HTTPS publicado.
-- Entre usando seu e-mail e abra o link recebido. Para sincronizar, use a mesma conta em cada aparelho.
+- No celular ou computador, abra o endereço HTTPS publicado. O app abre primeiro com os dados locais; a conexão com o Supabase é carregada em segundo plano.
+- Se quiser sincronizar, use “Entrar na nuvem” dentro do app, informe seu e-mail e abra o link recebido. Use a mesma conta em cada aparelho.
+- Se ainda aparecer uma versão antiga, feche a página, reabra-a com internet e atualize. Se necessário, remova o app da tela inicial e adicione-o novamente; não limpe os dados do site para evitar apagar o roteiro.
 
 3. PRIMEIRA SINCRONIZAÇÃO E DADOS ANTIGOS
 - O app mescla as paradas locais deste aparelho com as da nuvem após o primeiro acesso.
