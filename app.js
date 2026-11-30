@@ -1,0 +1,173 @@
+/* Meu Roteiro — PWA de itinerário com dados locais criptografados. */
+const $ = (selector, root = document) => root.querySelector(selector);
+const app = $('#app');
+const enc = new TextEncoder(), dec = new TextDecoder();
+const uid = () => crypto.randomUUID();
+const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+
+const dbp = new Promise((resolve, reject) => {
+  const request = indexedDB.open('roteiro', 1);
+  request.onupgradeneeded = () => request.result.createObjectStore('kv');
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+});
+function idb(mode, operation) {
+  return dbp.then(db => new Promise((resolve, reject) => {
+    const tx = db.transaction('kv', mode), store = tx.objectStore('kv');
+    const request = operation(store);
+    tx.oncomplete = () => resolve(request?.result);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Operação cancelada'));
+  }));
+}
+const kvGet = key => idb('readonly', store => store.get(key));
+const kvSet = (key, value) => idb('readwrite', store => store.put(value, key));
+const kvDelete = key => idb('readwrite', store => store.delete(key));
+
+let KEY = null;
+async function deriveKey(password, salt) {
+  const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2', salt, iterations:250000, hash:'SHA-256'}, base,
+    {name:'AES-GCM', length:256}, false, ['encrypt','decrypt']);
+}
+async function encrypt(bytes) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt({name:'AES-GCM', iv}, KEY, bytes);
+  return {iv, data};
+}
+async function decrypt(record) {
+  return crypto.subtle.decrypt({name:'AES-GCM', iv:record.iv}, KEY, record.data);
+}
+let DB = {stops:[]};
+const save = async () => kvSet('data', await encrypt(enc.encode(JSON.stringify(DB))));
+
+async function showLogin() {
+  $('#lockBtn').style.display = 'none';
+  const meta = await kvGet('meta');
+  app.innerHTML = `<div class="card"><h3>${meta ? 'Digite sua senha' : 'Crie sua senha de acesso'}</h3>
+    <input id="pw" type="password" placeholder="Senha" autocomplete="current-password">
+    ${meta ? '' : '<input id="pw2" type="password" placeholder="Repita a senha" autocomplete="new-password">'}
+    <button id="go">${meta ? 'Entrar' : 'Criar e entrar'}</button><p class="muted" id="msg"></p>
+    ${meta ? '' : '<small>A senha não pode ser recuperada: os dados ficam criptografados neste aparelho.</small>'}</div>`;
+  $('#go').onclick = async () => {
+    const password = $('#pw').value;
+    if (password.length < 6) return ($('#msg').textContent = 'Use ao menos 6 caracteres.');
+    if (!meta) {
+      if (password !== $('#pw2').value) return ($('#msg').textContent = 'As senhas não conferem.');
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      KEY = await deriveKey(password, salt);
+      await kvSet('meta', {salt}); DB = {stops:[]}; await save();
+    } else {
+      KEY = await deriveKey(password, meta.salt);
+      try { DB = JSON.parse(dec.decode(await decrypt(await kvGet('data')))); }
+      catch { KEY = null; return ($('#msg').textContent = 'Senha incorreta.'); }
+    }
+    $('#lockBtn').style.display = ''; renderList();
+  };
+}
+$('#lockBtn').onclick = () => { KEY = null; DB = {stops:[]}; showLogin(); };
+
+function renderList() {
+  const stops = [...DB.stops].sort((a,b) => (a.date || '').localeCompare(b.date || ''));
+  app.innerHTML = `<div class="card"><h3>Nova parada</h3>
+    <input id="name" placeholder="Local (ex.: Mercado de Pinheiros, São Paulo)"><input id="date" type="date">
+    <div class="row"><button id="add">Buscar local e adicionar</button><button id="addGps" class="sec">Usar minha posição</button></div><p class="muted" id="msg"></p></div>
+    <h3>Roteiro</h3>${stops.map(s => `<div class="card"><b>${esc(s.title)}</b><br><small>${esc(s.date || 'sem data')} · 📎 ${s.docs.length} · 💡 ${s.tips.length}</small><br><button class="small" data-open="${s.id}">Abrir</button></div>`).join('') || '<p class="muted">Nenhuma parada ainda.</p>'}`;
+  $('#add').onclick = async () => {
+    const query = $('#name').value.trim(); if (!query) return;
+    $('#msg').textContent = 'Buscando…';
+    try {
+      const response = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' + encodeURIComponent(query));
+      const results = await response.json();
+      if (!results.length) return ($('#msg').textContent = 'Local não encontrado.');
+      await addStop(query, $('#date').value, +results[0].lat, +results[0].lon);
+    } catch { $('#msg').textContent = 'Sem internet: não foi possível buscar o local.'; }
+  };
+  $('#addGps').onclick = () => navigator.geolocation.getCurrentPosition(
+    position => addStop($('#name').value.trim() || 'Minha posição', $('#date').value, position.coords.latitude, position.coords.longitude),
+    () => ($('#msg').textContent = 'Não consegui obter a localização.'));
+  app.querySelectorAll('[data-open]').forEach(button => button.onclick = () => renderStop(button.dataset.open));
+}
+async function addStop(title, date, lat, lon) {
+  DB.stops.push({id:uid(), title, date, lat, lon, notes:'', docs:[], tips:[], nearby:null});
+  await save(); renderList();
+}
+
+function renderStop(id, tab = 'docs') {
+  const stop = DB.stops.find(item => item.id === id); if (!stop) return renderList();
+  app.innerHTML = `<button class="small sec" id="back">← Voltar</button><div class="card"><h3>${esc(stop.title)}</h3>
+    <small>${esc(stop.date || '')} · ${stop.lat.toFixed(4)}, ${stop.lon.toFixed(4)}</small>
+    <textarea id="notes" rows="3" placeholder="Notas">${esc(stop.notes)}</textarea>
+    <button class="small" id="saveNotes">Salvar notas</button><button class="small sec" id="del" style="background:#a33">Excluir parada</button></div>
+    <div class="row tabs"><button data-t="docs" class="${tab==='docs'?'on':''}">📎 Documentos</button><button data-t="near" class="${tab==='near'?'on':''}">📍 Perto daqui</button><button data-t="tips" class="${tab==='tips'?'on':''}">💡 Minhas dicas</button></div><div id="tab"></div>`;
+  $('#back').onclick = renderList;
+  $('#saveNotes').onclick = async () => { stop.notes = $('#notes').value; await save(); };
+  $('#del').onclick = async () => {
+    if (!confirm('Excluir esta parada e seus anexos?')) return;
+    for (const doc of stop.docs) await kvDelete('f:' + doc.id);
+    DB.stops = DB.stops.filter(item => item.id !== id); await save(); renderList();
+  };
+  app.querySelectorAll('[data-t]').forEach(button => button.onclick = () => renderStop(id, button.dataset.t));
+  ({docs:tabDocs, near:tabNear, tips:tabTips})[tab](stop);
+}
+
+function tabDocs(stop) {
+  $('#tab').innerHTML = `<div class="card"><input type="file" id="file" multiple accept="application/pdf,image/*,.doc,.docx,.txt"><small>Ex.: confirmação de hotel, ingressos, passeios.</small></div>
+    ${stop.docs.map(doc => `<div class="card row" style="align-items:center"><span style="flex:1">📄 ${esc(doc.name)}</span><button class="small" data-view="${doc.id}">Abrir</button><button class="small sec" data-rm="${doc.id}">✕</button></div>`).join('')}`;
+  $('#file').onchange = async event => {
+    for (const file of event.target.files) {
+      const id = uid(); await kvSet('f:' + id, await encrypt(await file.arrayBuffer()));
+      stop.docs.push({id, name:file.name, type:file.type});
+    }
+    await save(); renderStop(stop.id, 'docs');
+  };
+  $('#tab').querySelectorAll('[data-view]').forEach(button => button.onclick = async () => {
+    const doc = stop.docs.find(item => item.id === button.dataset.view);
+    const bytes = await decrypt(await kvGet('f:' + doc.id));
+    const url = URL.createObjectURL(new Blob([bytes], {type:doc.type || 'application/octet-stream'}));
+    window.open(url, '_blank', 'noopener'); setTimeout(() => URL.revokeObjectURL(url), 60000);
+  });
+  $('#tab').querySelectorAll('[data-rm]').forEach(button => button.onclick = async () => {
+    stop.docs = stop.docs.filter(item => item.id !== button.dataset.rm); await kvDelete('f:' + button.dataset.rm);
+    await save(); renderStop(stop.id, 'docs');
+  });
+}
+const FOOD = /^(restaurant|cafe|fast_food|bar|pub|ice_cream|food_court)$/;
+const distance = (a,b,c,d) => { const R=6371000, rad=x=>x*Math.PI/180;
+  const h=Math.sin(rad(c-a)/2)**2+Math.cos(rad(a))*Math.cos(rad(c))*Math.sin(rad(d-b)/2)**2;
+  return 2*R*Math.asin(Math.sqrt(h)); };
+async function fetchNearby(stop, radius) {
+  const query = `[out:json][timeout:25];(nwr(around:${radius},${stop.lat},${stop.lon})[amenity~"restaurant|cafe|fast_food|bar|pub|ice_cream|food_court"][name];nwr(around:${radius},${stop.lat},${stop.lon})[amenity=toilets];nwr(around:${radius*2},${stop.lat},${stop.lon})[tourism~"viewpoint|artwork|gallery|museum|attraction"][name];nwr(around:${radius*2},${stop.lat},${stop.lon})[historic][name];nwr(around:${radius*2},${stop.lat},${stop.lon})[leisure~"park|garden"][name];nwr(around:${radius*2},${stop.lat},${stop.lon})[amenity~"marketplace|arts_centre"][name];);out center 150;`;
+  const response = await fetch('https://overpass-api.de/api/interpreter', {method:'POST', body:'data='+encodeURIComponent(query)});
+  if (!response.ok) throw new Error('Falha na busca de lugares');
+  const data = await response.json(), result = {food:[], wc:[], gems:[], at:Date.now()};
+  for (const element of data.elements) {
+    const tags=element.tags||{}, lat=element.lat??element.center?.lat, lon=element.lon??element.center?.lon;
+    if (lat == null || lon == null) continue;
+    const item={name:tags.name||'Banheiro público',lat,lon,d:Math.round(distance(stop.lat,stop.lon,lat,lon)),kind:tags.amenity||tags.tourism||tags.historic||tags.leisure,hours:tags.opening_hours||'',fee:tags.fee||''};
+    if (tags.amenity==='toilets') result.wc.push(item);
+    else if (FOOD.test(tags.amenity||'')) result.food.push(item);
+    else if (!tags.wikipedia&&!tags.wikidata) result.gems.push(item);
+  }
+  for (const key of ['food','wc','gems']) result[key].sort((a,b)=>a.d-b.d);
+  result.food=result.food.slice(0,15); result.wc=result.wc.slice(0,8); result.gems=result.gems.slice(0,20);
+  return result;
+}
+function tabNear(stop) {
+  const box=$('#tab');
+  const show = nearby => {
+    const list=(items,icon)=>items.map(item=>`<div class="card">${icon} <b>${esc(item.name)}</b> <small>(${esc(item.kind)})</small><br><small>${item.d} m · ${esc(item.hours)} ${item.fee==='yes'?'· pago':''}</small><br><a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${item.lat},${item.lon}">Abrir no mapa</a></div>`).join('')||'<p class="muted">Nada encontrado.</p>';
+    box.innerHTML=`<p class="muted">Atualizado em ${new Date(nearby.at).toLocaleString('pt-BR')}</p><button id="ref" class="sec">Atualizar (precisa de internet)</button><h3>🌿 Fora do óbvio</h3>${list(nearby.gems,'✨')}<h3>🍽️ Comer</h3>${list(nearby.food,'🍴')}<h3>🚻 Banheiros</h3>${list(nearby.wc,'🚻')}`;
+    $('#ref').onclick=load;
+  };
+  const load=async()=>{box.innerHTML='<p class="muted">Buscando lugares próximos…</p>';try{stop.nearby=await fetchNearby(stop,800);await save();show(stop.nearby);}catch{box.innerHTML='<p class="muted">Sem internet ou serviço indisponível.</p>';if(stop.nearby)show(stop.nearby);}};
+  stop.nearby?show(stop.nearby):load();
+}
+function tabTips(stop) {
+  $('#tab').innerHTML=`<div class="card"><input id="tn" placeholder="Nome do lugar"><input id="tl" placeholder="Link do mapa ou avaliação (opcional)"><textarea id="tt" rows="2" placeholder="Por que vale a pena?"></textarea><button id="ta">Adicionar dica</button></div>
+    ${stop.tips.map(tip=>`<div class="card">💡 <b>${esc(tip.name)}</b><br><small>${esc(tip.text)}</small><br>${/^https?:\/\//.test(tip.link)?`<a target="_blank" rel="noopener" href="${esc(tip.link)}">Abrir link</a>`:''}<button class="small sec" data-rm="${tip.id}">✕</button></div>`).join('')}`;
+  $('#ta').onclick=async()=>{const name=$('#tn').value.trim();if(!name)return;stop.tips.push({id:uid(),name,link:$('#tl').value.trim(),text:$('#tt').value.trim()});await save();renderStop(stop.id,'tips');};
+  $('#tab').querySelectorAll('[data-rm]').forEach(button=>button.onclick=async()=>{stop.tips=stop.tips.filter(tip=>tip.id!==button.dataset.rm);await save();renderStop(stop.id,'tips');});
+}
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(()=>{});
+showLogin();

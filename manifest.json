@@ -1,0 +1,8 @@
+{
+  "name": "Meu Roteiro",
+  "short_name": "Roteiro",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#101820",
+  "theme_color": "#101820"
+}
