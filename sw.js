@@ -1,5 +1,5 @@
-const CACHE = 'roteiro-cloud-v12';
-const FILES = ['./', './index.html', './app.js?v=12', './manifest.json'];
+const CACHE = 'roteiro-cloud-v13';
+const FILES = ['./', './index.html', './app.js?v=13', './manifest.json'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES)));
   self.skipWaiting();

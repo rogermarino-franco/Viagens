@@ -27,7 +27,7 @@ const kvDelete = key => idb('readwrite', store => store.delete(key));
 // a senha do banco e service_role nunca devem ser incluídas neste app.
 const SUPABASE_URL = 'https://hkwqispdafpncvjjwjoh.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_MEQwY-z90SwyXZvZNwtYHw_TCGDUDIw';
-let CLOUD = null, cloudUser = null, cloudBusy = false, localOnly = false, cloudStarting = false, authListenerRegistered = false;
+let CLOUD = null, cloudUser = null, cloudBusy = false, localOnly = false, cloudStarting = false, syncCode = null;
 let DB = {stops:[]};
 let saveQueue = Promise.resolve();
 function setSaveStatus(message, error = false) {
@@ -71,6 +71,37 @@ function loadSupabaseLibrary() {
     document.head.appendChild(script);
   });
 }
+function generateSyncCode() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+function normalizeSyncCode(value) {
+  const code = String(value || '').replace(/\s+/g, '').toLowerCase();
+  return /^[a-f0-9]{64}$/.test(code) ? code : '';
+}
+async function sharedAccountEmail(code) {
+  const input = new TextEncoder().encode('meu-roteiro-pairing-v1:' + code);
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', input));
+  const id = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+  return id + '@sync.meuroteiro.app';
+}
+async function authenticateSharedAccount(code, createIfMissing = false) {
+  const email = await sharedAccountEmail(code);
+  if (createIfMissing) {
+    const created = await withTimeout(CLOUD.auth.signUp({email, password:code}), 15000, 'Tempo limite ao criar a conta de sincronização');
+    if (!created.error) {
+      if (created.data?.session?.user) return created.data.session.user;
+      // Se a confirmação de e-mail estiver ativa, a sessão não é liberada; tentar entrar deixa o erro claro.
+      const loginAfterSignup = await CLOUD.auth.signInWithPassword({email, password:code});
+      if (!loginAfterSignup.error && loginAfterSignup.data?.user) return loginAfterSignup.data.user;
+      throw loginAfterSignup.error || new Error('Supabase não liberou a sessão após criar a conta.');
+    }
+    if (!/already registered|user already exists|already been registered/i.test(String(created.error.message || ''))) throw created.error;
+  }
+  const result = await withTimeout(CLOUD.auth.signInWithPassword({email, password:code}), 15000, 'Tempo limite ao conectar a conta compartilhada');
+  if (result.error) throw result.error;
+  if (!result.data?.user) throw new Error('O Supabase não retornou uma conta autenticada.');
+  return result.data.user;
+}
 async function startCloud() {
   if (cloudStarting || cloudUser) return;
   cloudStarting = true;
@@ -82,35 +113,50 @@ async function startCloud() {
       return;
     }
     CLOUD ||= window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
-    if (!authListenerRegistered) {
-      CLOUD.auth.onAuthStateChange((event, session) => {
-        if ((event === 'SIGNED_IN' || event === 'INITIAL_SESSION') && session?.user) setTimeout(() => activateCloud(session.user), 0);
-        if (event === 'SIGNED_OUT') { cloudUser = null; localOnly = true; setSaveStatus('Offline · dados salvos neste aparelho'); }
-      });
-      authListenerRegistered = true;
-    }
     setSaveStatus('Conectando à nuvem automaticamente…');
     const result = await withTimeout(CLOUD.auth.getSession(), 8000, 'Tempo limite ao verificar a sessão');
-    let session = result?.data?.session;
-    if (!session?.user) {
-      if (!navigator.onLine) {
-        localOnly = true;
-        setSaveStatus('Offline · dados salvos neste aparelho');
-        return;
-      }
-      const {data, error} = await withTimeout(CLOUD.auth.signInAnonymously(), 15000, 'Tempo limite ao criar acesso automático');
-      if (error) throw error;
-      session = data?.session;
+    const session = result?.data?.session;
+    if (!navigator.onLine) {
+      if (session?.user && syncCode) { cloudUser = session.user; localOnly = false; }
+      else { localOnly = true; setSaveStatus('Offline · dados salvos neste aparelho'); }
+      return;
     }
-    if (session?.user) await activateCloud(session.user);
-    else setSaveStatus('Nuvem indisponível · dados locais preservados', true);
-  } catch (error) {
-    console.warn('Conexão automática com a nuvem falhou; o app segue em modo local:', error);
-    const detail = String(error?.message || '');
-    if (/anonymous|disabled|signups.*disabled/i.test(detail)) {
-      setSaveStatus('Ative acesso anônimo no Supabase para conectar automaticamente', true);
+    syncCode = normalizeSyncCode(await kvGet('sync-code-v1')) || null;
+    let user;
+    if (!syncCode) {
+      // A versão anterior usava uma conta anônima diferente em cada aparelho.
+      // Mantemos os dados locais e criamos uma identidade compartilhável para parear outros aparelhos.
+      syncCode = generateSyncCode();
+      await kvSet('sync-code-v1', syncCode);
+      renderList();
+      if (session?.user?.is_anonymous) {
+        // Converte a sessão anônima já existente em conta compartilhada sem trocar o ID;
+        // assim os dados de nuvem e anexos desta instalação antiga continuam acessíveis.
+        const expectedEmail = await sharedAccountEmail(syncCode);
+        const upgraded = await CLOUD.auth.updateUser({email:expectedEmail, password:syncCode});
+        if (upgraded.error) throw upgraded.error;
+        user = upgraded.data?.user;
+        if (user?.email !== expectedEmail || user?.is_anonymous) throw new Error('Desative a confirmação de e-mail no Supabase para concluir o pareamento.');
+      } else {
+        if (session?.user) await CLOUD.auth.signOut({scope:'local'});
+        user = await authenticateSharedAccount(syncCode, true);
+      }
     } else {
-      setSaveStatus('Nuvem indisponível · dados locais preservados', true);
+      const email = await sharedAccountEmail(syncCode);
+      if (session?.user?.email === email) user = session.user;
+      else user = await authenticateSharedAccount(syncCode, true);
+    }
+    if (user) await activateCloud(user);
+    else setSaveStatus('Conta compartilhada não foi autenticada.', true);
+  } catch (error) {
+    console.warn('Conexão compartilhada com a nuvem falhou; o app segue em modo local:', error);
+    const detail = String(error?.message || '');
+    if (/email not confirmed|confirmation|confirm your email/i.test(detail)) {
+      setSaveStatus('Desative a confirmação de e-mail no Supabase para ativar a sincronização sem e-mail.', true);
+    } else if (/invalid login credentials|user not found/i.test(detail)) {
+      setSaveStatus('Não foi possível entrar na conta compartilhada. Confira o código de sincronização.', true);
+    } else {
+      setSaveStatus('Nuvem indisponível · dados locais preservados. Confira Email ativo no Supabase.', true);
     }
   } finally {
     cloudStarting = false;
@@ -121,7 +167,8 @@ async function startApp() {
   // O pedido para manter os dados é opcional; nunca deve impedir a abertura do app.
   try { navigator.storage?.persist?.().catch(() => {}); } catch {}
   try {
-    const [oldMeta, stored] = await withTimeout(Promise.all([kvGet('meta'), kvGet('data-v5')]), 10000, 'Tempo limite ao abrir o armazenamento local');
+    const [oldMeta, stored, storedSyncCode] = await withTimeout(Promise.all([kvGet('meta'), kvGet('data-v5'), kvGet('sync-code-v1')]), 10000, 'Tempo limite ao abrir o armazenamento local');
+    syncCode = normalizeSyncCode(storedSyncCode) || null;
     DB = stored && Array.isArray(stored.stops) ? stored : {stops:[]};
     localOnly = true;
     renderList(Boolean(oldMeta && !stored));
@@ -148,9 +195,11 @@ async function activateCloud(user) {
     await kvSet('data-v5',JSON.parse(JSON.stringify(DB)));
     await syncCloud(true);
     renderList(); setSaveStatus('Sincronizado automaticamente na nuvem');
+    return true;
   } catch(error) {
     console.error('Falha na sincronização inicial:',error);
     renderList(); setSaveStatus('Sem acesso à nuvem · dados locais preservados',true);
+    return false;
   } finally { cloudBusy=false; }
 }
 async function fetchCloudFiles() {
@@ -168,6 +217,7 @@ async function fetchCloudFiles() {
 let cloudSyncQueue=Promise.resolve();
 function syncCloud(force=false) {
   if(!CLOUD||!cloudUser) return Promise.resolve();
+  if(cloudBusy&&!force) return Promise.resolve();
   cloudSyncQueue=cloudSyncQueue.catch(()=>{}).then(()=>performCloudSync());
   return cloudSyncQueue;
 }
@@ -196,13 +246,49 @@ function renderList(legacyDataFound = false) {
   $('#cloudSyncNow')?.addEventListener('click',()=>syncCloud(true).catch(()=>setSaveStatus('Falha ao sincronizar · dados locais preservados',true)));
   const stops = [...DB.stops].sort((a,b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || ''));
   const legacyNotice = legacyDataFound ? '<div class="card"><b>Aviso sobre a versão anterior</b><p class="muted">Os dados antigos continuam guardados neste navegador, mas eram criptografados. Esta versão sem senha não consegue mostrá-los automaticamente; eles não foram apagados.</p></div>' : '';
-  app.innerHTML = `${legacyNotice}<div class="card"><h3>Nova parada</h3>
+  const pairingCard = `<div class="card"><h3>🔗 Sincronizar entre aparelhos</h3><p class="muted">A conexão anônima anterior criava uma conta diferente em cada aparelho. Agora use um código de sincronização para entrar na mesma conta em todos os seus aparelhos. O código é secreto: quem o tiver poderá acessar seu roteiro.</p>${syncCode ? `<label for="pairCodeDisplay">Seu código de sincronização</label><div class="row"><input id="pairCodeDisplay" type="password" readonly value="${syncCode}" autocomplete="off"><button id="togglePairCode" class="small sec">Mostrar</button><button id="copyPairCode" class="small sec">Copiar</button></div><small class="muted">Guarde este código em local seguro. Digite-o uma vez nos outros aparelhos.</small>` : '<p class="muted">O código será criado automaticamente quando a nuvem conectar.</p>'}<label for="joinSyncCode">Já tem um código deste roteiro?</label><input id="joinSyncCode" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Cole o código de 64 caracteres"><button id="joinSharedAccount" class="sec">Conectar este aparelho</button><small id="pairMsg" class="muted"></small></div>`;
+  app.innerHTML = `${legacyNotice}${pairingCard}<div class="card"><h3>Nova parada</h3>
     <label for="name">Nome da parada</label><input id="name" placeholder="Ex.: Mercado de Pinheiros">
     <label for="location">Localização (endereço, bairro ou coordenadas)</label><input id="location" placeholder="Ex.: Rua Pedro Cristi, 89, São Paulo ou -23.56, -46.69">
     <label for="date">Data</label><input id="date" type="date">
     <label for="time">Horário</label><input id="time" type="time">
     <div class="row"><button id="add">Buscar local e adicionar</button><button id="addGps" class="sec">Usar minha posição</button></div><p class="muted" id="msg"></p></div>
     <h3>Roteiro</h3>${stops.map(s => `<div class="card"><b>${esc(s.title)}</b><br><small>${esc(s.date || 'sem data')}${s.time ? ` · ${esc(s.time)}` : ''}${s.location ? ` · 📍 ${esc(s.location)}` : ''} · 📎 ${(s.docs||[]).length} · 💡 ${(s.tips||[]).length}</small><br><button class="small" data-open="${s.id}">Abrir</button></div>`).join('') || '<p class="muted">Nenhuma parada ainda.</p>'}`;
+  $('#togglePairCode')?.addEventListener('click', () => {
+    const field = $('#pairCodeDisplay');
+    const reveal = field.type === 'password'; field.type = reveal ? 'text' : 'password';
+    $('#togglePairCode').textContent = reveal ? 'Ocultar' : 'Mostrar';
+  });
+  $('#copyPairCode')?.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(syncCode); $('#pairMsg').textContent = 'Código copiado. Guarde-o em local seguro.'; }
+    catch { const field = $('#pairCodeDisplay'); field.type = 'text'; field.select(); $('#pairMsg').textContent = 'Selecione e copie o código. Guarde-o em local seguro.'; }
+  });
+  $('#joinSharedAccount')?.addEventListener('click', async () => {
+    const code = normalizeSyncCode($('#joinSyncCode').value);
+    const message = $('#pairMsg');
+    if (!code) { message.textContent = 'Cole o código completo de 64 caracteres hexadecimais.'; return; }
+    if (!CLOUD) { message.textContent = 'A conexão ainda não está disponível. Verifique a internet e tente novamente.'; return; }
+    if (code === syncCode && cloudUser) { message.textContent = 'Este aparelho já está conectado a essa conta.'; return; }
+    $('#joinSharedAccount').disabled = true; message.textContent = 'Conectando e sincronizando…';
+    const previousCode = syncCode;
+    let authenticated = false;
+    try {
+      syncCode = code; await kvSet('sync-code-v1', code);
+      cloudUser = null;
+      const user = await authenticateSharedAccount(code, false);
+      authenticated = true;
+      const synced = await activateCloud(user);
+      if (!synced) throw new Error('Conta autenticada, mas o banco não confirmou a sincronização.');
+      message.textContent = 'Aparelho conectado. O roteiro foi sincronizado.'; renderList();
+    } catch (error) {
+      console.error('Falha ao parear aparelho:', error);
+      if (!authenticated) {
+        syncCode = previousCode || null;
+        if (previousCode) await kvSet('sync-code-v1', previousCode); else await kvDelete('sync-code-v1');
+      }
+      message.textContent = authenticated ? 'Conta conectada, mas a sincronização falhou. Confira as regras e tabelas do Supabase.' : 'Não foi possível conectar. Confira o código e se Email está ativo no Supabase.';
+    } finally { $('#joinSharedAccount') && ($('#joinSharedAccount').disabled = false); }
+  });
   $('#add').onclick = async () => {
     const title = $('#name').value.trim();
     const location = $('#location').value.trim() || title;

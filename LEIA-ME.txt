@@ -1,40 +1,36 @@
 MEU ROTEIRO — SINCRONIZAÇÃO ENTRE APARELHOS
 
-ANTES DE COMEÇAR — SEGURANÇA
-A mensagem de configuração incluiu a senha de conexão direta do banco. Troque-a agora no painel Supabase: Project Settings > Database > Reset database password. Não envie a nova senha aqui e não a coloque nos arquivos do app. Este app usa somente a URL do projeto e a chave publicável; não usa a senha do banco nem service_role.
+CORREÇÃO DESTA VERSÃO
+A versão anterior criava uma conta anônima diferente em cada aparelho. Por isso, cada aparelho via apenas o próprio roteiro. Esta versão usa um código secreto compartilhado para todos entrarem na mesma conta, sem pedir um e-mail pessoal.
 
-1. PREPARAR O SUPABASE
-- Entre no projeto e abra SQL Editor.
-- Crie uma consulta nova, cole o conteúdo de supabase-setup.sql e execute.
-- O SQL cria a tabela com acesso restrito à conta autenticada e um bucket privado para anexos.
-- Em Authentication > URL Configuration, defina Site URL como o endereço do GitHub Pages.
-- Adicione o endereço do GitHub Pages à lista Redirect URLs. Exemplo: https://SEU-USUARIO.github.io/SEU-REPOSITORIO/**
-- Em Authentication > Providers (ou Sign In / Providers), ative Anonymous Sign-Ins / acesso anônimo. O nome exato pode variar na interface do Supabase.
-- Não é necessário configurar envio de e-mail para o acesso automático anônimo.
-- Confirme que a URL do projeto e a chave publicável no app correspondem ao mesmo projeto Supabase.
-- As regras RLS do SQL limitam cada usuário aos próprios dados; não desative o RLS nem torne o bucket público.
+1. CONFIGURAR O SUPABASE
+- Não publique nem use a senha de conexão direta do banco ou uma chave service_role no aplicativo. Como a senha do banco foi compartilhada anteriormente, troque-a no painel Supabase em Project Settings > Database > Reset database password.
+- No SQL Editor do Supabase, execute o conteúdo de supabase-setup.sql. Se já executou a versão anterior, execute este arquivo novamente para garantir as políticas e a tabela.
+- Em Authentication > Sign In / Providers, deixe o provedor Email ativo.
+- Desative Confirm email / confirmação de e-mail. O app usa um endereço técnico derivado do código secreto e não envia nem pede e-mail pessoal. Com confirmação ativa, a conta não consegue iniciar sessão.
+- Não é necessário ativar Anonymous Sign-Ins para instalações novas. Ele pode continuar ativado para que uma sessão anônima antiga seja convertida sem perder os dados já enviados à nuvem.
+- Mantenha RLS ativo e o bucket trip-files privado. Não torne a tabela ou o bucket públicos.
 
-2. PUBLICAR NO GITHUB PAGES
-- Envie index.html, app.js, sw.js e manifest.json para a raiz do repositório, substituindo os arquivos antigos.
-- No celular ou computador, abra o endereço HTTPS publicado. O app abre primeiro com os dados locais e tenta conectar ao Supabase em segundo plano, sem pedir e-mail nem exigir clique para entrar na nuvem.
-- O primeiro acesso online cria uma conta anônima por navegador/aparelho. Deixe o app aberto enquanto aparece “Sincronizado”.
-- Se aparecer “Ative acesso anônimo no Supabase”, habilite Anonymous Sign-Ins em Authentication > Providers e recarregue o app.
-- Se ainda aparecer uma versão antiga, feche a página, reabra-a com internet e atualize. Não limpe os dados do site, pois isso pode remover a sessão anônima e os dados locais.
+2. PUBLICAR E MIGRAR O PRIMEIRO APARELHO
+- Envie index.html, app.js, sw.js, manifest.json e supabase-setup.sql para a raiz do repositório, substituindo os arquivos antigos.
+- Abra o endereço HTTPS do GitHub Pages no aparelho que contém o roteiro mais completo. Não limpe os dados do navegador.
+- A conexão inicia automaticamente. Se o aparelho ainda estiver usando a sessão anônima da versão anterior, o app tenta convertê-la e mantém o mesmo identificador de usuário.
+- Aguarde a indicação “Sincronizado automaticamente na nuvem”. O app mescla os dados locais com os dados remotos e envia documentos e fotos.
+- Na seção “Sincronizar entre aparelhos”, selecione “Mostrar” e copie o código secreto de 64 caracteres. Guarde-o em local seguro. Ele dá acesso ao roteiro; não o publique no GitHub nem o envie a pessoas não autorizadas.
 
-3. PRIMEIRA SINCRONIZAÇÃO E DADOS ANTIGOS
-- O app mescla as paradas locais deste aparelho com as da nuvem após o primeiro acesso.
-- Faça a primeira entrada no aparelho que já tem o roteiro mais completo. Mantenha a página aberta enquanto aparece “Sincronizado”.
-- Importante: o acesso anônimo identifica somente aquele navegador/aparelho. Um aparelho diferente recebe outro usuário anônimo e não vê o roteiro deste aparelho. Isso é necessário para manter o banco privado; sincronizar o mesmo roteiro entre aparelhos exige associar uma conta permanente ou usar um fluxo de pareamento seguro.
-- Os dados já existentes só no navegador são enviados para o usuário anônimo criado nesse mesmo navegador quando ele se conecta.
+3. CONECTAR OUTRO APARELHO
+- Publique a mesma versão no GitHub Pages e abra o mesmo endereço HTTPS no outro aparelho.
+- Na seção “Sincronizar entre aparelhos”, cole o código do primeiro aparelho em “Já tem um código deste roteiro?” e selecione “Conectar este aparelho”. Faça isso uma vez por aparelho.
+- Use o mesmo código em cada aparelho. Após conectar, o app carrega o roteiro, documentos e fotos da nuvem e sincroniza alterações quando houver internet.
+- Se o segundo aparelho já tinha dados locais, eles serão mesclados com os dados da conta compartilhada.
 
-4. USO OFFLINE
-- Depois de abrir online uma vez, o roteiro e arquivos já baixados ficam guardados no aparelho.
-- Sem internet, alterações ficam locais e sincronizam quando a conexão voltar, desde que o acesso anônimo daquele navegador continue salvo.
-- A busca de endereço, sugestões próximas, fotos online e o mapa precisam de internet.
-- O botão “Sincronizar” solicita uma tentativa manual; a conexão e o envio normais começam automaticamente.
+4. OFFLINE E LIMITES
+- O app mantém dados no aparelho e tenta sincronizar automaticamente quando a conexão voltar. Mapas, buscas de lugares e fotos novas exigem internet.
+- Use o mesmo código secreto em todos os aparelhos. Se o perder e não tiver um aparelho conectado onde possa recuperá-lo, não será possível entrar na conta compartilhada.
+- Faça a primeira conexão online em cada aparelho. Não limpe os dados do site sem antes confirmar que a sincronização terminou.
+- Esta versão não oferece sincronização instantânea em tempo real; as alterações são enviadas ao salvar e ao restabelecer a internet. Evite editar a mesma parada offline em vários aparelhos ao mesmo tempo.
 
-NOTAS
-- A chave publicável fica no código do navegador; isso é esperado. A segurança depende das regras RLS criadas pelo SQL. Nunca publique service_role ou senha do banco.
-- Os anexos são guardados em bucket privado e limitados a 20 MB cada.
-- Este pacote não contém credenciais administrativas e não consegue acessar o banco até que o SQL e a URL de redirecionamento sejam configurados.
-- O acesso ao GitHub Pages deve ser por HTTPS.
+SEGURANÇA
+- A URL do projeto e a chave publicável podem ficar no código do navegador. As regras RLS protegem os registros por conta autenticada.
+- O código compartilhado é um segredo de acesso. Qualquer pessoa que o obtenha pode entrar no roteiro. Use apenas aparelhos confiáveis.
+- Não use senha de banco ou chave service_role no app.
