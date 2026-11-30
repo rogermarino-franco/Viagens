@@ -9,18 +9,20 @@ A mensagem de configuração incluiu a senha de conexão direta do banco. Troque
 - O SQL cria a tabela com acesso restrito à conta autenticada e um bucket privado para anexos.
 - Em Authentication > URL Configuration, defina Site URL como o endereço do GitHub Pages.
 - Adicione o endereço do GitHub Pages à lista Redirect URLs. Exemplo: https://SEU-USUARIO.github.io/SEU-REPOSITORIO/**
-- Em Authentication > Providers, confira se Email está ativado. O app envia link de acesso por e-mail. A entrega de e-mails depende da configuração do Supabase.
+- Em Authentication > Providers, confira se Email está ativado. O app envia link de acesso por e-mail.
+- Se o envio falhar, a tela agora mostra a mensagem retornada pelo Supabase. Verifique primeiro se o endereço HTTPS completo do GitHub Pages está em Authentication > URL Configuration > Redirect URLs e se Site URL está configurada.
+- Se a mensagem mencionar SMTP, e-mail ou limite de envio, confira o serviço de e-mail no Supabase. O SMTP padrão pode limitar o envio ou os destinatários; configure um SMTP próprio para uso contínuo.
+- Confirme também se URL do projeto e chave publicável no app correspondem ao mesmo projeto Supabase.
 
 2. PUBLICAR NO GITHUB PAGES
 - Envie index.html, app.js, sw.js e manifest.json para a raiz do repositório, substituindo os arquivos antigos.
-- No celular ou computador, abra o endereço HTTPS publicado. O app abre diretamente no roteiro, sem pedir e-mail.
-- Os dados são salvos neste aparelho por padrão. Para sincronizar entre aparelhos, selecione “Entrar na nuvem” e entre por e-mail uma vez; o app mantém a sessão neste navegador.
-- Em um novo aparelho, é necessário entrar com o mesmo e-mail para que o banco privado identifique quais dados deve mostrar. Sem autenticação, não é seguro liberar o roteiro privado automaticamente.
+- No celular ou computador, abra o endereço HTTPS publicado.
+- Entre usando seu e-mail e abra o link recebido. Para sincronizar, use a mesma conta em cada aparelho.
 
 3. PRIMEIRA SINCRONIZAÇÃO E DADOS ANTIGOS
 - O app mescla as paradas locais deste aparelho com as da nuvem após o primeiro acesso.
 - Faça a primeira entrada no aparelho que já tem o roteiro mais completo. Mantenha a página aberta enquanto aparece “Sincronizado”.
-- Abra o mesmo link em outro aparelho, escolha “Entrar na nuvem” e use o mesmo e-mail.
+- Abra o mesmo link em outro aparelho e entre com o mesmo e-mail.
 - Os dados existentes só no navegador de outros aparelhos não são automaticamente copiados até que você entre e sincronize nesse aparelho também.
 
 4. USO OFFLINE

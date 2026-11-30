@@ -77,11 +77,7 @@ async function startApp() {
       if (session?.user) {
         await activateCloud(session.user);
       } else {
-        // Abre direto no roteiro. A nuvem permanece opcional até o usuário
-        // escolher Entrar na nuvem; assim não se solicita e-mail na inicialização.
-        localOnly = true;
-        renderList(Boolean(oldMeta && !stored));
-        setSaveStatus(stored ? 'Dados locais carregados · nuvem não conectada' : 'Pronto · salvo neste aparelho; nuvem opcional');
+        showCloudLogin(Boolean(oldMeta && !stored));
       }
     } else {
       localOnly = true;
@@ -102,7 +98,18 @@ function showCloudLogin(legacyDataFound=false) {
     if(!email){$('#cloudMsg').textContent='Digite seu e-mail.';return;}
     $('#sendMagic').disabled=true; $('#cloudMsg').textContent='Enviando link…';
     try { const {error}=await CLOUD.auth.signInWithOtp({email,options:{emailRedirectTo:location.href}}); if(error)throw error; $('#cloudMsg').textContent='Link enviado. Abra o e-mail neste aparelho ou no aparelho em que deseja entrar.'; }
-    catch(error){console.error(error);$('#cloudMsg').textContent='Não foi possível enviar. Confira o e-mail e a configuração de autenticação no Supabase.';$('#sendMagic').disabled=false;}
+    catch(error){
+      console.error('Falha ao enviar link de acesso pelo Supabase:',error);
+      const detail=String(error?.message||'Erro inesperado ao solicitar o link.');
+      const status=error?.status?` (código ${error.status})`:'';
+      const hint=/redirect|url|not allowed/i.test(detail)
+        ? ' Confira se o endereço HTTPS do GitHub Pages está em Authentication > URL Configuration > Redirect URLs.'
+        : /smtp|email|mail|rate|limit/i.test(detail)
+          ? ' Confira se o provedor Email está ativo e se o envio de e-mails está liberado no Supabase; o SMTP padrão pode limitar os destinatários.'
+          : ' Confira a URL do projeto, a chave publicável e Authentication > Providers > Email no Supabase.';
+      $('#cloudMsg').textContent=`Falha no Supabase${status}: ${detail}.${hint}`;
+      $('#sendMagic').disabled=false;
+    }
   };
   $('#offlineMode').onclick=()=>{localOnly=true;cloudUser=null;renderList(Boolean(legacyDataFound));setSaveStatus('Modo offline · somente neste aparelho');};
 }
