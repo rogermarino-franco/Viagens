@@ -1,7 +1,6 @@
-/* Meu Roteiro — PWA de itinerário com dados locais criptografados. */
+/* Meu Roteiro — PWA de itinerário com dados locais no aparelho. */
 const $ = (selector, root = document) => root.querySelector(selector);
 const app = $('#app');
-const enc = new TextEncoder(), dec = new TextDecoder();
 const uid = () => crypto.randomUUID();
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
 
@@ -24,53 +23,22 @@ const kvGet = key => idb('readonly', store => store.get(key));
 const kvSet = (key, value) => idb('readwrite', store => store.put(value, key));
 const kvDelete = key => idb('readwrite', store => store.delete(key));
 
-let KEY = null;
-async function deriveKey(password, salt) {
-  const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
-  return crypto.subtle.deriveKey({name:'PBKDF2', salt, iterations:250000, hash:'SHA-256'}, base,
-    {name:'AES-GCM', length:256}, false, ['encrypt','decrypt']);
-}
-async function encrypt(bytes) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const data = await crypto.subtle.encrypt({name:'AES-GCM', iv}, KEY, bytes);
-  return {iv, data};
-}
-async function decrypt(record) {
-  return crypto.subtle.decrypt({name:'AES-GCM', iv:record.iv}, KEY, record.data);
-}
+// Esta versão não pede senha. Os dados são guardados localmente, sem criptografia.
+// A chave nova mantém intactos, mas separados, os dados criptografados da versão anterior.
 let DB = {stops:[]};
-const save = async () => kvSet('data', await encrypt(enc.encode(JSON.stringify(DB))));
-
-async function showLogin() {
-  $('#lockBtn').style.display = 'none';
-  const meta = await kvGet('meta');
-  app.innerHTML = `<div class="card"><h3>${meta ? 'Digite sua senha' : 'Crie sua senha de acesso'}</h3>
-    <input id="pw" type="password" placeholder="Senha" autocomplete="current-password">
-    ${meta ? '' : '<input id="pw2" type="password" placeholder="Repita a senha" autocomplete="new-password">'}
-    <button id="go">${meta ? 'Entrar' : 'Criar e entrar'}</button><p class="muted" id="msg"></p>
-    ${meta ? '' : '<small>A senha não pode ser recuperada: os dados ficam criptografados neste aparelho.</small>'}</div>`;
-  $('#go').onclick = async () => {
-    const password = $('#pw').value;
-    if (password.length < 6) return ($('#msg').textContent = 'Use ao menos 6 caracteres.');
-    if (!meta) {
-      if (password !== $('#pw2').value) return ($('#msg').textContent = 'As senhas não conferem.');
-      const salt = crypto.getRandomValues(new Uint8Array(16));
-      KEY = await deriveKey(password, salt);
-      await kvSet('meta', {salt}); DB = {stops:[]}; await save();
-    } else {
-      KEY = await deriveKey(password, meta.salt);
-      try { DB = JSON.parse(dec.decode(await decrypt(await kvGet('data')))); }
-      catch { KEY = null; return ($('#msg').textContent = 'Senha incorreta.'); }
-    }
-    $('#lockBtn').style.display = ''; renderList();
-  };
+const save = async () => kvSet('data-v5', DB);
+async function startApp() {
+  const oldMeta = await kvGet('meta');
+  const stored = await kvGet('data-v5');
+  DB = stored && Array.isArray(stored.stops) ? stored : {stops:[]};
+  renderList(Boolean(oldMeta && !stored));
 }
-$('#lockBtn').onclick = () => { KEY = null; DB = {stops:[]}; showLogin(); };
 
-function renderList() {
+function renderList(legacyDataFound = false) {
   app.classList.remove('wide');
   const stops = [...DB.stops].sort((a,b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || ''));
-  app.innerHTML = `<div class="card"><h3>Nova parada</h3>
+  const legacyNotice = legacyDataFound ? '<div class="card"><b>Aviso sobre a versão anterior</b><p class="muted">Os dados antigos continuam guardados neste navegador, mas eram criptografados. Esta versão sem senha não consegue mostrá-los automaticamente; eles não foram apagados.</p></div>' : '';
+  app.innerHTML = `${legacyNotice}<div class="card"><h3>Nova parada</h3>
     <input id="name" placeholder="Local (ex.: Mercado de Pinheiros, São Paulo)"><label for="date">Data</label><input id="date" type="date">
     <label for="time">Horário</label><input id="time" type="time">
     <div class="row"><button id="add">Buscar local e adicionar</button><button id="addGps" class="sec">Usar minha posição</button></div><p class="muted" id="msg"></p></div>
@@ -97,23 +65,31 @@ async function addStop(title, date, time, lat, lon) {
 
 let activePhotoUrl = null;
 function releasePhotoUrl() { if (activePhotoUrl) URL.revokeObjectURL(activePhotoUrl); activePhotoUrl = null; }
+function googleMapCoordinates(stop) {
+  const lat = Number(stop.lat), lon = Number(stop.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  return `${lat.toFixed(7)},${lon.toFixed(7)}`;
+}
 function renderStop(id, tab = 'docs') {
   const stop = DB.stops.find(item => item.id === id); if (!stop) return renderList();
   releasePhotoUrl(); app.classList.add('wide');
-  const mapUrl = `https://www.google.com/maps?q=${encodeURIComponent(`${stop.lat},${stop.lon}`)}&output=embed`;
+  const coordinates = googleMapCoordinates(stop);
+  const encodedCoordinates = coordinates ? encodeURIComponent(coordinates) : '';
+  const mapUrl = coordinates ? `https://maps.google.com/maps?output=embed&q=${encodedCoordinates}&z=17` : '';
+  const directionsUrl = coordinates ? `https://www.google.com/maps/dir/?api=1&destination=${encodedCoordinates}` : '';
   app.innerHTML = `<button class="small sec" id="back">← Voltar</button><div class="stop-layout"><section class="stop-main"><div class="card"><h3>${esc(stop.title)}</h3>
     <small>${esc(stop.date || 'Sem data')}${stop.time ? ` · ${esc(stop.time)}` : ''} · ${stop.lat.toFixed(4)}, ${stop.lon.toFixed(4)}</small>
     <textarea id="notes" rows="3" placeholder="Notas">${esc(stop.notes)}</textarea>
     <button class="small" id="saveNotes">Salvar notas</button><button class="small sec" id="del" style="background:#a33">Excluir parada</button></div>
     <div class="row tabs"><button data-t="docs" class="${tab==='docs'?'on':''}">📎 Documentos</button><button data-t="near" class="${tab==='near'?'on':''}">📍 Perto daqui</button><button data-t="tips" class="${tab==='tips'?'on':''}">💡 Minhas dicas</button></div><div id="tab"></div></section>
     <aside class="stop-side"><div class="card"><h3>📷 Foto do local</h3><div id="photoArea"><p class="muted">Carregando foto…</p></div><button id="findPhoto" class="small sec">Buscar foto online</button><label for="photoFile">Ou escolha uma foto do aparelho</label><input id="photoFile" type="file" accept="image/*"><p id="photoStatus" class="muted">A busca usa imagens do Wikimedia Commons. Confira se a foto corresponde ao local.</p></div>
-    <div class="card"><h3>🗺️ Mapa</h3><iframe title="Mapa do local no Google Maps" src="${mapUrl}" loading="lazy" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe><a target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${stop.lat},${stop.lon}`)}">Abrir no Google Maps</a></div></aside></div>`;
+    <div class="card"><h3>🗺️ Mapa</h3><iframe title="Mapa centrado nas coordenadas exatas da parada" src="${mapUrl}" loading="lazy" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe><p><small>Destino: ${esc(coordinates || "coordenadas indisponíveis")}</small></p>${directionsUrl ? `<a target="_blank" rel="noopener noreferrer" href="${directionsUrl}">Traçar rota até este local no Google Maps</a>` : "<small>Não foi possível localizar esta parada: as coordenadas não são válidas.</small>"}</div></aside></div>`;
   $('#back').onclick = renderList;
   $('#saveNotes').onclick = async () => { stop.notes = $('#notes').value; await save(); };
   $('#del').onclick = async () => {
     if (!confirm('Excluir esta parada e seus anexos?')) return;
-    for (const doc of (stop.docs||[])) await kvDelete('f:' + doc.id);
-    await kvDelete('p:' + stop.id);
+    for (const doc of (stop.docs||[])) await kvDelete('f5:' + doc.id);
+    await kvDelete('p5:' + stop.id);
     DB.stops = DB.stops.filter(item => item.id !== id); await save(); renderList();
   };
   app.querySelectorAll('[data-t]').forEach(button => button.onclick = () => renderStop(id, button.dataset.t));
@@ -126,9 +102,9 @@ function validHttpUrl(value) { try { const url=new URL(value); return ['http:','
 async function showStopPhoto(stop) {
   const area=$('#photoArea'); if(!area) return;
   try {
-    const record=await kvGet('p:'+stop.id);
+    const record=await kvGet('p5:'+stop.id);
     if(!record) { area.innerHTML='<p class="muted">Ainda não há foto salva para este local.</p>'; return; }
-    const bytes=await decrypt(record), blob=new Blob([bytes],{type:stop.photo?.type||'image/jpeg'});
+    const blob=new Blob([record],{type:stop.photo?.type||'image/jpeg'});
     releasePhotoUrl(); activePhotoUrl=URL.createObjectURL(blob);
     const source=validHttpUrl(stop.photo?.sourceUrl);
     area.innerHTML=`<img class="place-photo" src="${activePhotoUrl}" alt="${esc(stop.photo?.name||`Foto de ${stop.title}`)}">${stop.photo?.credit?`<small>Crédito: ${esc(stop.photo.credit)}${stop.photo.license?` · ${esc(stop.photo.license)}`:''}</small>`:''}${source?`<br><a target="_blank" rel="noopener noreferrer" href="${esc(source)}">Fonte da imagem</a>`:''}`;
@@ -152,7 +128,7 @@ async function searchStopPhoto(stop) {
     const meta=info.extmetadata||{};
     const credit=cleanText(meta.Artist?.value||meta.Credit?.value||'Wikimedia Commons');
     const license=cleanText(meta.LicenseShortName?.value||'');
-    await kvSet('p:'+stop.id,await encrypt(await blob.arrayBuffer()));
+    await kvSet('p5:'+stop.id,await blob.arrayBuffer());
     stop.photo={name:candidate.title.replace(/^File:/,''),type:blob.type,credit,license,sourceUrl:info.descriptionurl||info.url,origin:'commons'};
     stop.photoSearchDone=true; await save(); await showStopPhoto(stop);
     if(status)status.textContent='Foto salva e disponível offline neste aparelho. Confira se corresponde ao local.';
@@ -167,7 +143,7 @@ function setupStopPhoto(stop) {
     const file=event.target.files?.[0]; if(!file)return;
     if(!file.type.startsWith('image/')||file.size>12*1024*1024){$('#photoStatus').textContent='Escolha uma imagem com até 12 MB.';return;}
     try {
-      await kvSet('p:'+stop.id,await encrypt(await file.arrayBuffer()));
+      await kvSet('p5:'+stop.id,await file.arrayBuffer());
       stop.photo={name:file.name,type:file.type,credit:'Foto escolhida do aparelho',license:'',sourceUrl:'',origin:'local'};
       await save(); await showStopPhoto(stop); $('#photoStatus').textContent='Foto salva e disponível offline neste aparelho.';
     } catch { $('#photoStatus').textContent='Não foi possível salvar a foto neste aparelho.'; }
@@ -179,19 +155,19 @@ function tabDocs(stop) {
     ${stop.docs.map(doc => `<div class="card row" style="align-items:center"><span style="flex:1">📄 ${esc(doc.name)}</span><button class="small" data-view="${doc.id}">Abrir</button><button class="small sec" data-rm="${doc.id}">✕</button></div>`).join('')}`;
   $('#file').onchange = async event => {
     for (const file of event.target.files) {
-      const id = uid(); await kvSet('f:' + id, await encrypt(await file.arrayBuffer()));
+      const id = uid(); await kvSet('f5:' + id, await file.arrayBuffer());
       stop.docs.push({id, name:file.name, type:file.type});
     }
     await save(); renderStop(stop.id, 'docs');
   };
   $('#tab').querySelectorAll('[data-view]').forEach(button => button.onclick = async () => {
     const doc = stop.docs.find(item => item.id === button.dataset.view);
-    const bytes = await decrypt(await kvGet('f:' + doc.id));
+    const bytes = await kvGet('f5:' + doc.id);
     const url = URL.createObjectURL(new Blob([bytes], {type:doc.type || 'application/octet-stream'}));
     window.open(url, '_blank', 'noopener'); setTimeout(() => URL.revokeObjectURL(url), 60000);
   });
   $('#tab').querySelectorAll('[data-rm]').forEach(button => button.onclick = async () => {
-    stop.docs = stop.docs.filter(item => item.id !== button.dataset.rm); await kvDelete('f:' + button.dataset.rm);
+    stop.docs = stop.docs.filter(item => item.id !== button.dataset.rm); await kvDelete('f5:' + button.dataset.rm);
     await save(); renderStop(stop.id, 'docs');
   });
 }
@@ -254,4 +230,4 @@ function tabTips(stop) {
   $('#tab').querySelectorAll('[data-rm]').forEach(button=>button.onclick=async()=>{stop.tips=stop.tips.filter(tip=>tip.id!==button.dataset.rm);await save();renderStop(stop.id,'tips');});
 }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(()=>{});
-showLogin();
+startApp();
