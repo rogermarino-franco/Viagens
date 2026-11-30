@@ -1,0 +1,36 @@
+MEU ROTEIRO — SINCRONIZAÇÃO ENTRE APARELHOS
+
+ANTES DE COMEÇAR — SEGURANÇA
+A mensagem de configuração incluiu a senha de conexão direta do banco. Troque-a agora no painel Supabase: Project Settings > Database > Reset database password. Não envie a nova senha aqui e não a coloque nos arquivos do app. Este app usa somente a URL do projeto e a chave publicável; não usa a senha do banco nem service_role.
+
+1. PREPARAR O SUPABASE
+- Entre no projeto e abra SQL Editor.
+- Crie uma consulta nova, cole o conteúdo de supabase-setup.sql e execute.
+- O SQL cria a tabela com acesso restrito à conta autenticada e um bucket privado para anexos.
+- Em Authentication > URL Configuration, defina Site URL como o endereço do GitHub Pages.
+- Adicione o endereço do GitHub Pages à lista Redirect URLs. Exemplo: https://SEU-USUARIO.github.io/SEU-REPOSITORIO/**
+- Em Authentication > Providers, confira se Email está ativado. O app envia link de acesso por e-mail. A entrega de e-mails depende da configuração do Supabase.
+
+2. PUBLICAR NO GITHUB PAGES
+- Envie index.html, app.js, sw.js e manifest.json para a raiz do repositório, substituindo os arquivos antigos.
+- No celular ou computador, abra o endereço HTTPS publicado. O app abre diretamente no roteiro, sem pedir e-mail.
+- Os dados são salvos neste aparelho por padrão. Para sincronizar entre aparelhos, selecione “Entrar na nuvem” e entre por e-mail uma vez; o app mantém a sessão neste navegador.
+- Em um novo aparelho, é necessário entrar com o mesmo e-mail para que o banco privado identifique quais dados deve mostrar. Sem autenticação, não é seguro liberar o roteiro privado automaticamente.
+
+3. PRIMEIRA SINCRONIZAÇÃO E DADOS ANTIGOS
+- O app mescla as paradas locais deste aparelho com as da nuvem após o primeiro acesso.
+- Faça a primeira entrada no aparelho que já tem o roteiro mais completo. Mantenha a página aberta enquanto aparece “Sincronizado”.
+- Abra o mesmo link em outro aparelho, escolha “Entrar na nuvem” e use o mesmo e-mail.
+- Os dados existentes só no navegador de outros aparelhos não são automaticamente copiados até que você entre e sincronize nesse aparelho também.
+
+4. USO OFFLINE
+- Depois de abrir online e entrar uma vez, o roteiro e arquivos já baixados ficam guardados no aparelho.
+- Sem internet, alterações ficam locais e sincronizam quando a conexão voltar. O indicador informa se a sincronização foi concluída.
+- A busca de endereço, sugestões próximas, fotos online e o mapa precisam de internet.
+- Use o botão “Sincronizar” para solicitar uma sincronização manual.
+
+NOTAS
+- A chave publicável fica no código do navegador; isso é esperado. A segurança depende das regras RLS criadas pelo SQL. Nunca publique service_role ou senha do banco.
+- Os anexos são guardados em bucket privado e limitados a 20 MB cada.
+- Este pacote não contém credenciais administrativas e não consegue acessar o banco até que o SQL e a URL de redirecionamento sejam configurados.
+- O acesso ao GitHub Pages deve ser por HTTPS.

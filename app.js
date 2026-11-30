@@ -77,7 +77,11 @@ async function startApp() {
       if (session?.user) {
         await activateCloud(session.user);
       } else {
-        showCloudLogin(Boolean(oldMeta && !stored));
+        // Abre direto no roteiro. A nuvem permanece opcional até o usuário
+        // escolher Entrar na nuvem; assim não se solicita e-mail na inicialização.
+        localOnly = true;
+        renderList(Boolean(oldMeta && !stored));
+        setSaveStatus(stored ? 'Dados locais carregados · nuvem não conectada' : 'Pronto · salvo neste aparelho; nuvem opcional');
       }
     } else {
       localOnly = true;
@@ -133,8 +137,14 @@ async function fetchCloudFiles() {
     }
   }
 }
-async function syncCloud(force=false) {
-  if(!CLOUD||!cloudUser||cloudBusy&&!force) return;
+let cloudSyncQueue=Promise.resolve();
+function syncCloud(force=false) {
+  if(!CLOUD||!cloudUser) return Promise.resolve();
+  cloudSyncQueue=cloudSyncQueue.catch(()=>{}).then(()=>performCloudSync());
+  return cloudSyncQueue;
+}
+async function performCloudSync() {
+  if(!CLOUD||!cloudUser) return;
   const user=cloudUser;
   for(const stop of DB.stops){
     for(const doc of (stop.docs||[])){
