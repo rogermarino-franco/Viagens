@@ -39,27 +39,49 @@ function renderList(legacyDataFound = false) {
   const stops = [...DB.stops].sort((a,b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || ''));
   const legacyNotice = legacyDataFound ? '<div class="card"><b>Aviso sobre a versão anterior</b><p class="muted">Os dados antigos continuam guardados neste navegador, mas eram criptografados. Esta versão sem senha não consegue mostrá-los automaticamente; eles não foram apagados.</p></div>' : '';
   app.innerHTML = `${legacyNotice}<div class="card"><h3>Nova parada</h3>
-    <input id="name" placeholder="Local (ex.: Mercado de Pinheiros, São Paulo)"><label for="date">Data</label><input id="date" type="date">
+    <label for="name">Nome da parada</label><input id="name" placeholder="Ex.: Mercado de Pinheiros">
+    <label for="location">Localização (endereço, bairro ou coordenadas)</label><input id="location" placeholder="Ex.: Rua Pedro Cristi, 89, São Paulo ou -23.56, -46.69">
+    <label for="date">Data</label><input id="date" type="date">
     <label for="time">Horário</label><input id="time" type="time">
     <div class="row"><button id="add">Buscar local e adicionar</button><button id="addGps" class="sec">Usar minha posição</button></div><p class="muted" id="msg"></p></div>
-    <h3>Roteiro</h3>${stops.map(s => `<div class="card"><b>${esc(s.title)}</b><br><small>${esc(s.date || 'sem data')}${s.time ? ` · ${esc(s.time)}` : ''} · 📎 ${(s.docs||[]).length} · 💡 ${(s.tips||[]).length}</small><br><button class="small" data-open="${s.id}">Abrir</button></div>`).join('') || '<p class="muted">Nenhuma parada ainda.</p>'}`;
+    <h3>Roteiro</h3>${stops.map(s => `<div class="card"><b>${esc(s.title)}</b><br><small>${esc(s.date || 'sem data')}${s.time ? ` · ${esc(s.time)}` : ''}${s.location ? ` · 📍 ${esc(s.location)}` : ''} · 📎 ${(s.docs||[]).length} · 💡 ${(s.tips||[]).length}</small><br><button class="small" data-open="${s.id}">Abrir</button></div>`).join('') || '<p class="muted">Nenhuma parada ainda.</p>'}`;
   $('#add').onclick = async () => {
-    const query = $('#name').value.trim(); if (!query) return;
-    $('#msg').textContent = 'Buscando…';
+    const title = $('#name').value.trim();
+    const location = $('#location').value.trim() || title;
+    if (!title) return ($('#msg').textContent = 'Digite o nome da parada.');
+    if (!location) return ($('#msg').textContent = 'Digite a localização.');
+    $('#msg').textContent = 'Localizando…';
     try {
-      const response = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' + encodeURIComponent(query));
-      const results = await response.json();
-      if (!results.length) return ($('#msg').textContent = 'Local não encontrado.');
-      await addStop(query, $('#date').value, $('#time').value, +results[0].lat, +results[0].lon);
-    } catch { $('#msg').textContent = 'Sem internet: não foi possível buscar o local.'; }
+      const point = await resolveLocation(location);
+      if (!point) return ($('#msg').textContent = 'Localização não encontrada. Confira o endereço ou as coordenadas.');
+      await addStop(title, $('#date').value, $('#time').value, location, point.lat, point.lon);
+    } catch { $('#msg').textContent = 'Não foi possível localizar. Verifique a internet ou informe coordenadas no formato latitude, longitude.'; }
   };
   $('#addGps').onclick = () => navigator.geolocation.getCurrentPosition(
-    position => addStop($('#name').value.trim() || 'Minha posição', $('#date').value, $('#time').value, position.coords.latitude, position.coords.longitude),
+    position => {
+      const lat = position.coords.latitude, lon = position.coords.longitude;
+      const location = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+      addStop($('#name').value.trim() || 'Minha posição', $('#date').value, $('#time').value, location, lat, lon);
+    },
     () => ($('#msg').textContent = 'Não consegui obter a localização.'));
   app.querySelectorAll('[data-open]').forEach(button => button.onclick = () => renderStop(button.dataset.open));
 }
-async function addStop(title, date, time, lat, lon) {
-  DB.stops.push({id:uid(), title, date, time, lat, lon, notes:'', docs:[], tips:[], nearby:null, customPlaces:[], photoSearchDone:false});
+async function resolveLocation(location) {
+  const text = String(location || '').trim();
+  const coords = text.match(/^\s*(-?\d+(?:\.\d+)?)\s*[,;]\s*(-?\d+(?:\.\d+)?)\s*$/);
+  if (coords) {
+    const lat = Number(coords[1]), lon = Number(coords[2]);
+    if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) return {lat, lon};
+    return null;
+  }
+  const response = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=' + encodeURIComponent(text), {headers:{'Accept-Language':'pt-BR'}});
+  if (!response.ok) throw new Error('Falha ao localizar endereço');
+  const results = await response.json();
+  if (!results.length) return null;
+  return {lat:Number(results[0].lat), lon:Number(results[0].lon)};
+}
+async function addStop(title, date, time, location, lat, lon) {
+  DB.stops.push({id:uid(), title, date, time, location, lat, lon, notes:'', docs:[], tips:[], nearby:null, customPlaces:[], photoSearchDone:false});
   await save(); renderList();
 }
 
@@ -74,18 +96,33 @@ function renderStop(id, tab = 'docs') {
   const stop = DB.stops.find(item => item.id === id); if (!stop) return renderList();
   releasePhotoUrl(); app.classList.add('wide');
   const coordinates = googleMapCoordinates(stop);
-  const encodedCoordinates = coordinates ? encodeURIComponent(coordinates) : '';
-  const mapUrl = coordinates ? `https://maps.google.com/maps?output=embed&q=${encodedCoordinates}&z=17` : '';
-  const directionsUrl = coordinates ? `https://www.google.com/maps/dir/?api=1&destination=${encodedCoordinates}` : '';
+  // O campo de localização é o destino do mapa; coordenadas são a alternativa.
+  const mapDestination = String(stop.location || coordinates || '').trim();
+  const encodedDestination = encodeURIComponent(mapDestination);
+  const mapUrl = mapDestination ? `https://maps.google.com/maps?output=embed&q=${encodedDestination}&z=17` : '';
+  const directionsUrl = mapDestination ? `https://www.google.com/maps/dir/?api=1&destination=${encodedDestination}` : '';
   app.innerHTML = `<button class="small sec" id="back">← Voltar</button><div class="stop-layout"><section class="stop-main"><div class="card"><h3>${esc(stop.title)}</h3>
-    <small>${esc(stop.date || 'Sem data')}${stop.time ? ` · ${esc(stop.time)}` : ''} · ${stop.lat.toFixed(4)}, ${stop.lon.toFixed(4)}</small>
+    <small>${esc(stop.date || 'Sem data')}${stop.time ? ` · ${esc(stop.time)}` : ''}</small>
+    <label for="stopLocation">Localização usada no mapa</label><input id="stopLocation" value="${esc(stop.location || coordinates || '')}" placeholder="Endereço, bairro, ponto de referência ou latitude, longitude">
+    <button class="small" id="saveLocation">Salvar localização e atualizar mapa</button><p id="locationStatus" class="muted"></p>
     <textarea id="notes" rows="3" placeholder="Notas">${esc(stop.notes)}</textarea>
     <button class="small" id="saveNotes">Salvar notas</button><button class="small sec" id="del" style="background:#a33">Excluir parada</button></div>
     <div class="row tabs"><button data-t="docs" class="${tab==='docs'?'on':''}">📎 Documentos</button><button data-t="near" class="${tab==='near'?'on':''}">📍 Perto daqui</button><button data-t="tips" class="${tab==='tips'?'on':''}">💡 Minhas dicas</button></div><div id="tab"></div></section>
     <aside class="stop-side"><div class="card"><h3>📷 Foto do local</h3><div id="photoArea"><p class="muted">Carregando foto…</p></div><button id="findPhoto" class="small sec">Buscar foto online</button><label for="photoFile">Ou escolha uma foto do aparelho</label><input id="photoFile" type="file" accept="image/*"><p id="photoStatus" class="muted">A busca usa imagens do Wikimedia Commons. Confira se a foto corresponde ao local.</p></div>
-    <div class="card"><h3>🗺️ Mapa</h3><iframe title="Mapa centrado nas coordenadas exatas da parada" src="${mapUrl}" loading="lazy" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe><p><small>Destino: ${esc(coordinates || "coordenadas indisponíveis")}</small></p>${directionsUrl ? `<a target="_blank" rel="noopener noreferrer" href="${directionsUrl}">Traçar rota até este local no Google Maps</a>` : "<small>Não foi possível localizar esta parada: as coordenadas não são válidas.</small>"}</div></aside></div>`;
+    <div class="card"><h3>🗺️ Mapa</h3><iframe title="Mapa do local informado para esta parada" src="${mapUrl}" loading="lazy" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe><p><small>Destino: ${esc(mapDestination || 'localização indisponível')}</small></p>${directionsUrl ? `<a target="_blank" rel="noopener noreferrer" href="${directionsUrl}">Traçar rota até este local no Google Maps</a>` : "<small>Informe uma localização válida para abrir o mapa.</small>"}</div></aside></div>`;
   $('#back').onclick = renderList;
   $('#saveNotes').onclick = async () => { stop.notes = $('#notes').value; await save(); };
+  $('#saveLocation').onclick = async () => {
+    const location = $('#stopLocation').value.trim(), status = $('#locationStatus');
+    if (!location) { status.textContent = 'Informe a localização da parada.'; return; }
+    status.textContent = 'Atualizando localização…';
+    try {
+      const point = await resolveLocation(location);
+      if (!point) { status.textContent = 'Localização não encontrada. Revise o texto ou informe latitude, longitude.'; return; }
+      stop.location = location; stop.lat = point.lat; stop.lon = point.lon;
+      await save(); renderStop(id, tab);
+    } catch { status.textContent = 'Não foi possível localizar. Verifique a conexão e tente novamente.'; }
+  };
   $('#del').onclick = async () => {
     if (!confirm('Excluir esta parada e seus anexos?')) return;
     for (const doc of (stop.docs||[])) await kvDelete('f5:' + doc.id);
@@ -175,15 +212,16 @@ const FOOD = /^(restaurant|cafe|fast_food|bar|pub|ice_cream|food_court)$/;
 const distance = (a,b,c,d) => { const R=6371000, rad=x=>x*Math.PI/180;
   const h=Math.sin(rad(c-a)/2)**2+Math.cos(rad(a))*Math.cos(rad(c))*Math.sin(rad(d-b)/2)**2;
   return 2*R*Math.asin(Math.sqrt(h)); };
-async function fetchNearby(stop, radius) {
-  const query = `[out:json][timeout:25];(nwr(around:${radius},${stop.lat},${stop.lon})[amenity~"restaurant|cafe|fast_food|bar|pub|ice_cream|food_court"][name];nwr(around:${radius},${stop.lat},${stop.lon})[amenity=toilets];nwr(around:${radius*2},${stop.lat},${stop.lon})[tourism~"viewpoint|artwork|gallery|museum|attraction"][name];nwr(around:${radius*2},${stop.lat},${stop.lon})[historic][name];nwr(around:${radius*2},${stop.lat},${stop.lon})[leisure~"park|garden"][name];nwr(around:${radius*2},${stop.lat},${stop.lon})[amenity~"marketplace|arts_centre"][name];);out center 150;`;
+async function fetchNearby(stop, radius, center = {lat:stop.lat, lon:stop.lon}) {
+  const {lat, lon} = center;
+  const query = `[out:json][timeout:25];(nwr(around:${radius},${lat},${lon})[amenity~"restaurant|cafe|fast_food|bar|pub|ice_cream|food_court"][name];nwr(around:${radius},${lat},${lon})[amenity=toilets];nwr(around:${radius*2},${lat},${lon})[tourism~"viewpoint|artwork|gallery|museum|attraction"][name];nwr(around:${radius*2},${lat},${lon})[historic][name];nwr(around:${radius*2},${lat},${lon})[leisure~"park|garden"][name];nwr(around:${radius*2},${lat},${lon})[amenity~"marketplace|arts_centre"][name];);out center 150;`;
   const response = await fetch('https://overpass-api.de/api/interpreter', {method:'POST', body:'data='+encodeURIComponent(query)});
   if (!response.ok) throw new Error('Falha na busca de lugares');
   const data = await response.json(), result = {food:[], wc:[], gems:[], at:Date.now()};
   for (const element of data.elements) {
     const tags=element.tags||{}, lat=element.lat??element.center?.lat, lon=element.lon??element.center?.lon;
     if (lat == null || lon == null) continue;
-    const item={name:tags.name||'Banheiro público',lat,lon,d:Math.round(distance(stop.lat,stop.lon,lat,lon)),kind:tags.amenity||tags.tourism||tags.historic||tags.leisure,hours:tags.opening_hours||'',fee:tags.fee||''};
+    const item={name:tags.name||'Banheiro público',lat,lon,d:Math.round(distance(center.lat,center.lon,lat,lon)),kind:tags.amenity||tags.tourism||tags.historic||tags.leisure,hours:tags.opening_hours||'',fee:tags.fee||''};
     if (tags.amenity==='toilets') result.wc.push(item);
     else if (FOOD.test(tags.amenity||'')) result.food.push(item);
     else if (!tags.wikipedia&&!tags.wikidata) result.gems.push(item);
@@ -217,10 +255,27 @@ function tabNear(stop) {
   };
   const show = nearby => {
     const list=(items,icon)=>items.map(item=>`<div class="card">${icon} <b>${esc(item.name)}</b> <small>(${esc(item.kind)})</small><br><small>${item.d} m · ${esc(item.hours)} ${item.fee==='yes'?'· pago':''}</small><br><a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${item.lat},${item.lon}">Abrir no mapa</a></div>`).join('')||'<p class="muted">Nada encontrado.</p>';
-    box.innerHTML=`<div class="card"><h3>➕ Incluir lugar manualmente</h3><p class="muted">Adicione qualquer lugar à sua lista. O registro fica salvo e disponível offline neste aparelho.</p><label for="customPlaceName">Nome do lugar</label><input id="customPlaceName" maxlength="120" placeholder="Ex.: café escondido, feira local, mirante"><label for="customPlaceCategory">Categoria</label><select id="customPlaceCategory"><option value="interesting">Fora do óbvio</option><option value="food">Alimentação</option><option value="wc">Banheiro</option><option value="other">Outro</option></select><label for="customPlaceNote">Por que vale a visita? (opcional)</label><textarea id="customPlaceNote" maxlength="500" rows="2" placeholder="Anotação ou dica pessoal"></textarea><label for="customPlaceLink">Link de mapa ou avaliação (opcional)</label><input id="customPlaceLink" type="url" placeholder="https://..."><button id="addCustomPlace">Salvar lugar na minha lista</button><small id="customPlaceMsg" class="muted"></small></div><h3>Meus lugares (${stop.customPlaces.length})</h3>${renderCustom()}<hr><p class="muted">Lugares encontrados online · ${nearby?`Atualizado em ${new Date(nearby.at).toLocaleString('pt-BR')}`:'sem dados guardados'}</p><button id="ref" class="sec">${nearby?'Atualizar lugares próximos (internet)':'Buscar sugestões próximas (internet)'}</button><p id="nearbyStatus" class="muted"></p><h3>🌿 Fora do óbvio</h3>${nearby?list(nearby.gems,'✨'):'<p class="muted">Conecte-se à internet para buscar sugestões.</p>'}<h3>🍽️ Comer</h3>${nearby?list(nearby.food,'🍴'):'<p class="muted">Conecte-se à internet para buscar sugestões.</p>'}<h3>🚻 Banheiros</h3>${nearby?list(nearby.wc,'🚻'):'<p class="muted">Conecte-se à internet para buscar sugestões.</p>'}`;
+    box.innerHTML=`<div class="card"><h3>➕ Incluir lugar manualmente</h3><p class="muted">Adicione qualquer lugar à sua lista. O registro fica salvo e disponível offline neste aparelho.</p><label for="customPlaceName">Nome do lugar</label><input id="customPlaceName" maxlength="120" placeholder="Ex.: café escondido, feira local, mirante"><label for="customPlaceCategory">Categoria</label><select id="customPlaceCategory"><option value="interesting">Fora do óbvio</option><option value="food">Alimentação</option><option value="wc">Banheiro</option><option value="other">Outro</option></select><label for="customPlaceNote">Por que vale a visita? (opcional)</label><textarea id="customPlaceNote" maxlength="500" rows="2" placeholder="Anotação ou dica pessoal"></textarea><label for="customPlaceLink">Link de mapa ou avaliação (opcional)</label><input id="customPlaceLink" type="url" placeholder="https://..."><button id="addCustomPlace">Salvar lugar na minha lista</button><small id="customPlaceMsg" class="muted"></small></div><h3>Meus lugares (${stop.customPlaces.length})</h3>${renderCustom()}<hr><p class="muted">Sugestões próximas de: <b>${esc(stop.location||`${stop.lat}, ${stop.lon}`)}</b><br>Lugares encontrados online · ${nearby?`Atualizado em ${new Date(nearby.at).toLocaleString('pt-BR')}`:'sem dados guardados'}</p><button id="ref" class="sec">${nearby?'Atualizar lugares próximos (internet)':'Buscar sugestões próximas (internet)'}</button><p id="nearbyStatus" class="muted"></p><h3>🌿 Fora do óbvio</h3>${nearby?list(nearby.gems,'✨'):'<p class="muted">Conecte-se à internet para buscar sugestões.</p>'}<h3>🍽️ Comer</h3>${nearby?list(nearby.food,'🍴'):'<p class="muted">Conecte-se à internet para buscar sugestões.</p>'}<h3>🚻 Banheiros</h3>${nearby?list(nearby.wc,'🚻'):'<p class="muted">Conecte-se à internet para buscar sugestões.</p>'}`;
     bindCustom();$('#ref').onclick=load;
   };
-  const load=async()=>{const button=$('#ref');if(button){button.disabled=true;button.textContent='Buscando…';}try{stop.nearby=await fetchNearby(stop,800);await save();show(stop.nearby);}catch{if(button){button.disabled=false;button.textContent='Tentar buscar novamente';}const status=$('#nearbyStatus');if(status)status.textContent='Não foi possível buscar agora. Seus lugares salvos continuam disponíveis.';}};
+  const load=async()=>{
+    const button=$('#ref'); if(button){button.disabled=true;button.textContent='Buscando…';}
+    try {
+      // Sempre geocodifica o campo Localização salvo no roteiro antes de sugerir lugares.
+      const location=String(stop.location||'').trim();
+      let center;
+      if(location) center=await resolveLocation(location);
+      else if(Number.isFinite(Number(stop.lat))&&Number.isFinite(Number(stop.lon))) center={lat:Number(stop.lat),lon:Number(stop.lon)};
+      if(!center) throw new Error('Localização da parada não encontrada');
+      stop.lat=center.lat; stop.lon=center.lon;
+      stop.nearby=await fetchNearby(stop,800,center);
+      await save(); show(stop.nearby);
+    } catch {
+      if(button){button.disabled=false;button.textContent='Tentar buscar novamente';}
+      const status=$('#nearbyStatus');
+      if(status) status.textContent=stop.location ? `Não foi possível buscar usando “${stop.location}”. Confira e salve a localização da parada, ou tente novamente com internet.` : 'Informe e salve a localização da parada para buscar sugestões próximas.';
+    }
+  };
   show(stop.nearby);
 }
 function tabTips(stop) {
