@@ -1,5 +1,5 @@
-const CACHE = 'roteiro-v7';
-const FILES = ['./', './index.html', './app.js?v=7', './manifest.json'];
+const CACHE = 'roteiro-cloud-v9';
+const FILES = ['./', './index.html', './app.js?v=9', './manifest.json'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES)));
   self.skipWaiting();
@@ -11,6 +11,12 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
+  if (url.hostname === 'cdn.jsdelivr.net') {
+    event.respondWith(caches.open(CACHE).then(async cache => {
+      const cached = await cache.match(event.request); if (cached) return cached;
+      const response = await fetch(event.request); if (response.ok || response.type === 'opaque') await cache.put(event.request, response.clone()); return response;
+    })); return;
+  }
   if (url.origin !== self.location.origin) return;
   const refreshable = /\.(?:html|js|json)$/.test(url.pathname);
   if (refreshable) {

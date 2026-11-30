@@ -23,19 +23,141 @@ const kvGet = key => idb('readonly', store => store.get(key));
 const kvSet = (key, value) => idb('readwrite', store => store.put(value, key));
 const kvDelete = key => idb('readwrite', store => store.delete(key));
 
-// Esta versão não pede senha. Os dados são guardados localmente, sem criptografia.
-// A chave nova mantém intactos, mas separados, os dados criptografados da versão anterior.
+// Configuração pública do Supabase. A publishable key pode ficar no navegador;
+// a senha do banco e service_role nunca devem ser incluídas neste app.
+const SUPABASE_URL = 'https://hkwqispdafpncvjjwjoh.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_MEQwY-z90SwyXZvZNwtYHw_TCGDUDIw';
+let CLOUD = null, cloudUser = null, cloudBusy = false, localOnly = false;
 let DB = {stops:[]};
-const save = async () => kvSet('data-v5', DB);
+let saveQueue = Promise.resolve();
+function setSaveStatus(message, error = false) {
+  const status = $('#saveStatus');
+  if (!status) return;
+  status.textContent = message;
+  status.classList.toggle('save-error', error);
+}
+function save() {
+  const snapshot = JSON.parse(JSON.stringify(DB));
+  saveQueue = saveQueue.catch(() => {}).then(async () => {
+    await kvSet('data-v5', snapshot);
+    const check = await kvGet('data-v5');
+    if (!check || !Array.isArray(check.stops) || check.stops.length !== snapshot.stops.length) {
+      throw new Error('A gravação não foi confirmada');
+    }
+    setSaveStatus(cloudUser ? 'Salvo neste aparelho · sincronizando…' : 'Salvo neste aparelho');
+    if (cloudUser) syncCloud().catch(error => {
+      console.error('Falha ao sincronizar com a nuvem:', error);
+      setSaveStatus('Salvo neste aparelho · sincronização pendente', true);
+    });
+  }).catch(error => {
+    setSaveStatus('Erro ao salvar. Verifique o espaço disponível no aparelho.', true);
+    console.error('Falha ao salvar dados do roteiro:', error);
+    throw error;
+  });
+  return saveQueue;
+}
 async function startApp() {
-  const oldMeta = await kvGet('meta');
-  const stored = await kvGet('data-v5');
-  DB = stored && Array.isArray(stored.stops) ? stored : {stops:[]};
-  renderList(Boolean(oldMeta && !stored));
+  setSaveStatus('Carregando dados…');
+  try {
+    if (navigator.storage?.persist) {
+      const alreadyPersistent = await navigator.storage.persisted?.();
+      if (!alreadyPersistent) await navigator.storage.persist();
+    }
+    const oldMeta = await kvGet('meta');
+    const stored = await kvGet('data-v5');
+    DB = stored && Array.isArray(stored.stops) ? stored : {stops:[]};
+    setSaveStatus(stored ? 'Dados locais carregados' : 'Pronto para salvar neste aparelho');
+    if (window.supabase?.createClient) {
+      CLOUD = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
+      const {data:{session}} = await CLOUD.auth.getSession();
+      CLOUD.auth.onAuthStateChange((event, session) => {
+        if (event === 'SIGNED_IN' && session?.user) activateCloud(session.user);
+        if (event === 'SIGNED_OUT') { cloudUser = null; localOnly = true; renderList(); }
+      });
+      if (session?.user) {
+        await activateCloud(session.user);
+      } else {
+        showCloudLogin(Boolean(oldMeta && !stored));
+      }
+    } else {
+      localOnly = true;
+      renderList(Boolean(oldMeta && !stored));
+      setSaveStatus('Modo offline · somente neste aparelho');
+    }
+  } catch (error) {
+    console.error('Falha ao abrir o armazenamento local:', error);
+    setSaveStatus('Não foi possível abrir os dados salvos.', true);
+    app.innerHTML = '<div class="card"><h3>Não foi possível abrir o armazenamento</h3><p>Abra o app pelo endereço HTTPS do GitHub Pages ou localhost. Não apague os dados do navegador antes de recuperar o acesso.</p></div>';
+  }
+}
+function showCloudLogin(legacyDataFound=false) {
+  const hasLocal = DB.stops.length > 0;
+  app.innerHTML = `<div class="card"><h3>Entrar para sincronizar</h3><p class="muted">Use seu e-mail para receber um link seguro. A mesma conta permite acessar o roteiro em outros aparelhos.</p><label for="cloudEmail">E-mail</label><input id="cloudEmail" type="email" autocomplete="email" placeholder="voce@exemplo.com"><button id="sendMagic">Enviar link de acesso</button><p id="cloudMsg" class="muted" role="status"></p><hr><p class="muted">${hasLocal?'Há dados guardados neste aparelho. Após entrar, eles serão mesclados com os dados da nuvem.':'Você também pode continuar offline; nesse modo os dados ficam apenas neste aparelho.'}</p><button id="offlineMode" class="sec">Continuar offline neste aparelho</button>${legacyDataFound?'<p class="muted">Dados criptografados de uma versão antiga ainda podem estar no navegador, mas não são alterados.</p>':''}</div>`;
+  $('#sendMagic').onclick=async()=>{
+    const email=$('#cloudEmail').value.trim();
+    if(!email){$('#cloudMsg').textContent='Digite seu e-mail.';return;}
+    $('#sendMagic').disabled=true; $('#cloudMsg').textContent='Enviando link…';
+    try { const {error}=await CLOUD.auth.signInWithOtp({email,options:{emailRedirectTo:location.href}}); if(error)throw error; $('#cloudMsg').textContent='Link enviado. Abra o e-mail neste aparelho ou no aparelho em que deseja entrar.'; }
+    catch(error){console.error(error);$('#cloudMsg').textContent='Não foi possível enviar. Confira o e-mail e a configuração de autenticação no Supabase.';$('#sendMagic').disabled=false;}
+  };
+  $('#offlineMode').onclick=()=>{localOnly=true;cloudUser=null;renderList(Boolean(legacyDataFound));setSaveStatus('Modo offline · somente neste aparelho');};
+}
+async function activateCloud(user) {
+  if(!CLOUD || !user || (cloudUser?.id===user.id && cloudBusy)) return;
+  cloudUser=user; localOnly=false; cloudBusy=true; setSaveStatus('Sincronizando roteiro…');
+  try {
+    const {data,error}=await CLOUD.from('trip_data').select('payload').eq('user_id',user.id).maybeSingle();
+    if(error) throw error;
+    const cloudStops=data?.payload?.stops||[];
+    const merged=new Map(cloudStops.map(stop=>[stop.id,stop]));
+    for(const stop of DB.stops) merged.set(stop.id,{...(merged.get(stop.id)||{}),...stop});
+    DB.stops=[...merged.values()];
+    await fetchCloudFiles();
+    await kvSet('data-v5',JSON.parse(JSON.stringify(DB)));
+    await syncCloud(true);
+    renderList(); setSaveStatus(`Sincronizado · ${user.email||'conta conectada'}`);
+  } catch(error) {
+    console.error('Falha na sincronização inicial:',error);
+    renderList(); setSaveStatus('Sem acesso à nuvem · dados locais preservados',true);
+  } finally { cloudBusy=false; }
+}
+async function fetchCloudFiles() {
+  for(const stop of DB.stops){
+    for(const doc of (stop.docs||[])) if(doc.storagePath && !await kvGet('f5:'+doc.id)){
+      const {data,error}=await CLOUD.storage.from('trip-files').download(doc.storagePath); if(error) throw error;
+      await kvSet('f5:'+doc.id,await data.arrayBuffer());
+    }
+    if(stop.photo?.storagePath && !await kvGet('p5:'+stop.id)){
+      const {data,error}=await CLOUD.storage.from('trip-files').download(stop.photo.storagePath); if(error) throw error;
+      await kvSet('p5:'+stop.id,await data.arrayBuffer());
+    }
+  }
+}
+async function syncCloud(force=false) {
+  if(!CLOUD||!cloudUser||cloudBusy&&!force) return;
+  const user=cloudUser;
+  for(const stop of DB.stops){
+    for(const doc of (stop.docs||[])){
+      const bytes=await kvGet('f5:'+doc.id);
+      if(bytes){const path=`${user.id}/${stop.id}/${doc.id}`;const {error}=await CLOUD.storage.from('trip-files').upload(path,new Blob([bytes],{type:doc.type||'application/octet-stream'}),{upsert:true,contentType:doc.type||'application/octet-stream'});if(error)throw error;doc.storagePath=path;}
+    }
+    if(stop.photo){const bytes=await kvGet('p5:'+stop.id);if(bytes){const path=`${user.id}/${stop.id}/photo`;const {error}=await CLOUD.storage.from('trip-files').upload(path,new Blob([bytes],{type:stop.photo.type||'image/jpeg'}),{upsert:true,contentType:stop.photo.type||'image/jpeg'});if(error)throw error;stop.photo.storagePath=path;}}
+  }
+  const payload=JSON.parse(JSON.stringify(DB));
+  const {error}=await CLOUD.from('trip_data').upsert({user_id:user.id,payload,updated_at:new Date().toISOString()},{onConflict:'user_id'});
+  if(error)throw error;
+  await kvSet('data-v5',payload); setSaveStatus(`Sincronizado · ${user.email||'conta conectada'}`);
 }
 
 function renderList(legacyDataFound = false) {
   app.classList.remove('wide');
+  const header=document.querySelector('header');
+  let account=$('#accountActions',header);
+  if(!account){account=document.createElement('span');account.id='accountActions';account.style.cssText='display:flex;gap:6px;align-items:center';header.appendChild(account);}
+  account.innerHTML=cloudUser?`<button id="cloudSyncNow" class="small sec">Sincronizar</button><button id="cloudSignOut" class="small sec">Sair</button>`:`<button id="cloudSignIn" class="small sec">Entrar na nuvem</button>`;
+  $('#cloudSyncNow')?.addEventListener('click',()=>syncCloud(true).catch(()=>setSaveStatus('Falha ao sincronizar · dados locais preservados',true)));
+  $('#cloudSignOut')?.addEventListener('click',async()=>{await CLOUD.auth.signOut();cloudUser=null;localOnly=true;renderList();setSaveStatus('Modo offline · somente neste aparelho');});
+  $('#cloudSignIn')?.addEventListener('click',()=>{if(CLOUD)showCloudLogin();else setSaveStatus('Conecte-se à internet para entrar na nuvem',true);});
   const stops = [...DB.stops].sort((a,b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || ''));
   const legacyNotice = legacyDataFound ? '<div class="card"><b>Aviso sobre a versão anterior</b><p class="muted">Os dados antigos continuam guardados neste navegador, mas eram criptografados. Esta versão sem senha não consegue mostrá-los automaticamente; eles não foram apagados.</p></div>' : '';
   app.innerHTML = `${legacyNotice}<div class="card"><h3>Nova parada</h3>
