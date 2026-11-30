@@ -1,4 +1,4 @@
-const CACHE = 'roteiro-v3';
+const CACHE = 'roteiro-v4';
 const FILES = ['./', './index.html', './app.js', './manifest.json'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(FILES)));

@@ -68,11 +68,13 @@ async function showLogin() {
 $('#lockBtn').onclick = () => { KEY = null; DB = {stops:[]}; showLogin(); };
 
 function renderList() {
-  const stops = [...DB.stops].sort((a,b) => (a.date || '').localeCompare(b.date || ''));
+  app.classList.remove('wide');
+  const stops = [...DB.stops].sort((a,b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || ''));
   app.innerHTML = `<div class="card"><h3>Nova parada</h3>
-    <input id="name" placeholder="Local (ex.: Mercado de Pinheiros, São Paulo)"><input id="date" type="date">
+    <input id="name" placeholder="Local (ex.: Mercado de Pinheiros, São Paulo)"><label for="date">Data</label><input id="date" type="date">
+    <label for="time">Horário</label><input id="time" type="time">
     <div class="row"><button id="add">Buscar local e adicionar</button><button id="addGps" class="sec">Usar minha posição</button></div><p class="muted" id="msg"></p></div>
-    <h3>Roteiro</h3>${stops.map(s => `<div class="card"><b>${esc(s.title)}</b><br><small>${esc(s.date || 'sem data')} · 📎 ${s.docs.length} · 💡 ${s.tips.length}</small><br><button class="small" data-open="${s.id}">Abrir</button></div>`).join('') || '<p class="muted">Nenhuma parada ainda.</p>'}`;
+    <h3>Roteiro</h3>${stops.map(s => `<div class="card"><b>${esc(s.title)}</b><br><small>${esc(s.date || 'sem data')}${s.time ? ` · ${esc(s.time)}` : ''} · 📎 ${(s.docs||[]).length} · 💡 ${(s.tips||[]).length}</small><br><button class="small" data-open="${s.id}">Abrir</button></div>`).join('') || '<p class="muted">Nenhuma parada ainda.</p>'}`;
   $('#add').onclick = async () => {
     const query = $('#name').value.trim(); if (!query) return;
     $('#msg').textContent = 'Buscando…';
@@ -80,37 +82,98 @@ function renderList() {
       const response = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' + encodeURIComponent(query));
       const results = await response.json();
       if (!results.length) return ($('#msg').textContent = 'Local não encontrado.');
-      await addStop(query, $('#date').value, +results[0].lat, +results[0].lon);
+      await addStop(query, $('#date').value, $('#time').value, +results[0].lat, +results[0].lon);
     } catch { $('#msg').textContent = 'Sem internet: não foi possível buscar o local.'; }
   };
   $('#addGps').onclick = () => navigator.geolocation.getCurrentPosition(
-    position => addStop($('#name').value.trim() || 'Minha posição', $('#date').value, position.coords.latitude, position.coords.longitude),
+    position => addStop($('#name').value.trim() || 'Minha posição', $('#date').value, $('#time').value, position.coords.latitude, position.coords.longitude),
     () => ($('#msg').textContent = 'Não consegui obter a localização.'));
   app.querySelectorAll('[data-open]').forEach(button => button.onclick = () => renderStop(button.dataset.open));
 }
-async function addStop(title, date, lat, lon) {
-  DB.stops.push({id:uid(), title, date, lat, lon, notes:'', docs:[], tips:[], nearby:null, customPlaces:[]});
+async function addStop(title, date, time, lat, lon) {
+  DB.stops.push({id:uid(), title, date, time, lat, lon, notes:'', docs:[], tips:[], nearby:null, customPlaces:[], photoSearchDone:false});
   await save(); renderList();
 }
 
+let activePhotoUrl = null;
+function releasePhotoUrl() { if (activePhotoUrl) URL.revokeObjectURL(activePhotoUrl); activePhotoUrl = null; }
 function renderStop(id, tab = 'docs') {
   const stop = DB.stops.find(item => item.id === id); if (!stop) return renderList();
-  app.innerHTML = `<button class="small sec" id="back">← Voltar</button><div class="card"><h3>${esc(stop.title)}</h3>
-    <small>${esc(stop.date || '')} · ${stop.lat.toFixed(4)}, ${stop.lon.toFixed(4)}</small>
+  releasePhotoUrl(); app.classList.add('wide');
+  const mapUrl = `https://www.google.com/maps?q=${encodeURIComponent(`${stop.lat},${stop.lon}`)}&output=embed`;
+  app.innerHTML = `<button class="small sec" id="back">← Voltar</button><div class="stop-layout"><section class="stop-main"><div class="card"><h3>${esc(stop.title)}</h3>
+    <small>${esc(stop.date || 'Sem data')}${stop.time ? ` · ${esc(stop.time)}` : ''} · ${stop.lat.toFixed(4)}, ${stop.lon.toFixed(4)}</small>
     <textarea id="notes" rows="3" placeholder="Notas">${esc(stop.notes)}</textarea>
     <button class="small" id="saveNotes">Salvar notas</button><button class="small sec" id="del" style="background:#a33">Excluir parada</button></div>
-    <div class="row tabs"><button data-t="docs" class="${tab==='docs'?'on':''}">📎 Documentos</button><button data-t="near" class="${tab==='near'?'on':''}">📍 Perto daqui</button><button data-t="tips" class="${tab==='tips'?'on':''}">💡 Minhas dicas</button></div><div id="tab"></div>`;
+    <div class="row tabs"><button data-t="docs" class="${tab==='docs'?'on':''}">📎 Documentos</button><button data-t="near" class="${tab==='near'?'on':''}">📍 Perto daqui</button><button data-t="tips" class="${tab==='tips'?'on':''}">💡 Minhas dicas</button></div><div id="tab"></div></section>
+    <aside class="stop-side"><div class="card"><h3>📷 Foto do local</h3><div id="photoArea"><p class="muted">Carregando foto…</p></div><button id="findPhoto" class="small sec">Buscar foto online</button><label for="photoFile">Ou escolha uma foto do aparelho</label><input id="photoFile" type="file" accept="image/*"><p id="photoStatus" class="muted">A busca usa imagens do Wikimedia Commons. Confira se a foto corresponde ao local.</p></div>
+    <div class="card"><h3>🗺️ Mapa</h3><iframe title="Mapa do local no Google Maps" src="${mapUrl}" loading="lazy" referrerpolicy="no-referrer-when-downgrade" allowfullscreen></iframe><a target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${stop.lat},${stop.lon}`)}">Abrir no Google Maps</a></div></aside></div>`;
   $('#back').onclick = renderList;
   $('#saveNotes').onclick = async () => { stop.notes = $('#notes').value; await save(); };
   $('#del').onclick = async () => {
     if (!confirm('Excluir esta parada e seus anexos?')) return;
-    for (const doc of stop.docs) await kvDelete('f:' + doc.id);
+    for (const doc of (stop.docs||[])) await kvDelete('f:' + doc.id);
+    await kvDelete('p:' + stop.id);
     DB.stops = DB.stops.filter(item => item.id !== id); await save(); renderList();
   };
   app.querySelectorAll('[data-t]').forEach(button => button.onclick = () => renderStop(id, button.dataset.t));
   ({docs:tabDocs, near:tabNear, tips:tabTips})[tab](stop);
+  setupStopPhoto(stop);
 }
 
+function cleanText(value) { return new DOMParser().parseFromString(String(value||''), 'text/html').body.textContent.trim(); }
+function validHttpUrl(value) { try { const url=new URL(value); return ['http:','https:'].includes(url.protocol)?url.href:''; } catch { return ''; } }
+async function showStopPhoto(stop) {
+  const area=$('#photoArea'); if(!area) return;
+  try {
+    const record=await kvGet('p:'+stop.id);
+    if(!record) { area.innerHTML='<p class="muted">Ainda não há foto salva para este local.</p>'; return; }
+    const bytes=await decrypt(record), blob=new Blob([bytes],{type:stop.photo?.type||'image/jpeg'});
+    releasePhotoUrl(); activePhotoUrl=URL.createObjectURL(blob);
+    const source=validHttpUrl(stop.photo?.sourceUrl);
+    area.innerHTML=`<img class="place-photo" src="${activePhotoUrl}" alt="${esc(stop.photo?.name||`Foto de ${stop.title}`)}">${stop.photo?.credit?`<small>Crédito: ${esc(stop.photo.credit)}${stop.photo.license?` · ${esc(stop.photo.license)}`:''}</small>`:''}${source?`<br><a target="_blank" rel="noopener noreferrer" href="${esc(source)}">Fonte da imagem</a>`:''}`;
+  } catch { area.innerHTML='<p class="muted">Não foi possível abrir a foto salva.</p>'; }
+}
+async function searchStopPhoto(stop) {
+  const status=$('#photoStatus'), button=$('#findPhoto');
+  if(status) status.textContent='Procurando uma foto…'; if(button) button.disabled=true;
+  try {
+    const api='https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=8&gsrsearch='+encodeURIComponent(stop.title)+'&prop=imageinfo&iiprop=url|extmetadata&iiurlwidth=1000&format=json&origin=*';
+    const response=await fetch(api); if(!response.ok) throw new Error('Busca indisponível');
+    const result=await response.json();
+    const pages=Object.values(result.query?.pages||{});
+    const candidate=pages.find(page=>page.imageinfo?.[0]?.thumburl||page.imageinfo?.[0]?.url);
+    if(!candidate) { stop.photoSearchDone=true; await save(); if(status)status.textContent='Nenhuma foto encontrada. Você pode escolher uma foto do aparelho ou tentar novamente.'; return; }
+    const info=candidate.imageinfo[0], imageUrl=validHttpUrl(info.thumburl||info.url);
+    if(!imageUrl) throw new Error('Endereço de imagem inválido');
+    const imageResponse=await fetch(imageUrl); if(!imageResponse.ok)throw new Error('Imagem indisponível');
+    const blob=await imageResponse.blob();
+    if(!blob.type.startsWith('image/')||blob.size>12*1024*1024)throw new Error('Imagem fora do limite aceito');
+    const meta=info.extmetadata||{};
+    const credit=cleanText(meta.Artist?.value||meta.Credit?.value||'Wikimedia Commons');
+    const license=cleanText(meta.LicenseShortName?.value||'');
+    await kvSet('p:'+stop.id,await encrypt(await blob.arrayBuffer()));
+    stop.photo={name:candidate.title.replace(/^File:/,''),type:blob.type,credit,license,sourceUrl:info.descriptionurl||info.url,origin:'commons'};
+    stop.photoSearchDone=true; await save(); await showStopPhoto(stop);
+    if(status)status.textContent='Foto salva e disponível offline neste aparelho. Confira se corresponde ao local.';
+  } catch {
+    if(status)status.textContent='Não foi possível buscar a foto. Verifique a internet ou escolha uma imagem do aparelho.';
+  } finally { if(button)button.disabled=false; }
+}
+function setupStopPhoto(stop) {
+  showStopPhoto(stop);
+  $('#findPhoto').onclick=()=>searchStopPhoto(stop);
+  $('#photoFile').onchange=async event=>{
+    const file=event.target.files?.[0]; if(!file)return;
+    if(!file.type.startsWith('image/')||file.size>12*1024*1024){$('#photoStatus').textContent='Escolha uma imagem com até 12 MB.';return;}
+    try {
+      await kvSet('p:'+stop.id,await encrypt(await file.arrayBuffer()));
+      stop.photo={name:file.name,type:file.type,credit:'Foto escolhida do aparelho',license:'',sourceUrl:'',origin:'local'};
+      await save(); await showStopPhoto(stop); $('#photoStatus').textContent='Foto salva e disponível offline neste aparelho.';
+    } catch { $('#photoStatus').textContent='Não foi possível salvar a foto neste aparelho.'; }
+  };
+  if(!stop.photoSearchDone&&!stop.photo) searchStopPhoto(stop);
+}
 function tabDocs(stop) {
   $('#tab').innerHTML = `<div class="card"><input type="file" id="file" multiple accept="application/pdf,image/*,.doc,.docx,.txt"><small>Ex.: confirmação de hotel, ingressos, passeios.</small></div>
     ${stop.docs.map(doc => `<div class="card row" style="align-items:center"><span style="flex:1">📄 ${esc(doc.name)}</span><button class="small" data-view="${doc.id}">Abrir</button><button class="small sec" data-rm="${doc.id}">✕</button></div>`).join('')}`;
