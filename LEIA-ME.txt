@@ -1,36 +1,26 @@
-MEU ROTEIRO — SINCRONIZAÇÃO ENTRE APARELHOS
+MEU ROTEIRO — SINCRONIZAÇÃO PÚBLICA AUTOMÁTICA
 
-CORREÇÃO DESTA VERSÃO
-A versão anterior criava uma conta anônima diferente em cada aparelho. Por isso, cada aparelho via apenas o próprio roteiro. Esta versão usa um código secreto compartilhado para todos entrarem na mesma conta, sem pedir um e-mail pessoal.
+IMPORTANTE SOBRE PRIVACIDADE
+Você escolheu acesso público sem senha, conta, código ou clique. O roteiro e os anexos podem ser lidos e alterados por qualquer pessoa que conheça o endereço do projeto Supabase. Não armazene passaportes, confirmações privadas, dados de pagamento ou documentos confidenciais. A chave publicável no app não é uma senha. Nunca coloque a senha do banco ou a chave service_role nos arquivos.
 
-1. CONFIGURAR O SUPABASE
-- Não publique nem use a senha de conexão direta do banco ou uma chave service_role no aplicativo. Como a senha do banco foi compartilhada anteriormente, troque-a no painel Supabase em Project Settings > Database > Reset database password.
-- No SQL Editor do Supabase, execute o conteúdo de supabase-setup.sql. Se já executou a versão anterior, execute este arquivo novamente para garantir as políticas e a tabela.
-- Em Authentication > Sign In / Providers, deixe o provedor Email ativo.
-- Desative Confirm email / confirmação de e-mail. O app usa um endereço técnico derivado do código secreto e não envia nem pede e-mail pessoal. Com confirmação ativa, a conta não consegue iniciar sessão.
-- Não é necessário ativar Anonymous Sign-Ins para instalações novas. Ele pode continuar ativado para que uma sessão anônima antiga seja convertida sem perder os dados já enviados à nuvem.
-- Mantenha RLS ativo e o bucket trip-files privado. Não torne a tabela ou o bucket públicos.
+CONFIGURAÇÃO NO SUPABASE
+1. Abra o projeto e entre em SQL Editor > New query.
+2. Cole todo o conteúdo de supabase-setup-public.sql e execute uma vez.
+3. O SQL cria a tabela compartilhada, migra as paradas existentes da tabela privada trip_data quando ela existe e permite leitura e gravação pública no registro compartilhado e no bucket de anexos.
+4. Não é necessário ativar login anônimo, configurar e-mail ou configurar URL de redirecionamento.
 
-2. PUBLICAR E MIGRAR O PRIMEIRO APARELHO
-- Envie index.html, app.js, sw.js, manifest.json e supabase-setup.sql para a raiz do repositório, substituindo os arquivos antigos.
-- Abra o endereço HTTPS do GitHub Pages no aparelho que contém o roteiro mais completo. Não limpe os dados do navegador.
-- A conexão inicia automaticamente. Se o aparelho ainda estiver usando a sessão anônima da versão anterior, o app tenta convertê-la e mantém o mesmo identificador de usuário.
-- Aguarde a indicação “Sincronizado automaticamente na nuvem”. O app mescla os dados locais com os dados remotos e envia documentos e fotos.
-- Na seção “Sincronizar entre aparelhos”, selecione “Mostrar” e copie o código secreto de 64 caracteres. Guarde-o em local seguro. Ele dá acesso ao roteiro; não o publique no GitHub nem o envie a pessoas não autorizadas.
+PUBLICAR NO GITHUB PAGES
+1. Envie index.html, app.js, sw.js e manifest.json para a raiz do repositório, substituindo os arquivos anteriores.
+2. Abra o endereço HTTPS do GitHub Pages. O app carrega os dados locais e tenta sincronizar automaticamente. Não pede e-mail, senha, código, nem exige botão de conexão.
+3. Use o mesmo projeto Supabase configurado no app. As paradas e anexos salvos depois da configuração sincronizam para todos os aparelhos que abrirem o app.
+4. A primeira abertura precisa de internet. Offline, o app usa os dados armazenados no aparelho e tenta sincronizar quando a conexão voltar.
 
-3. CONECTAR OUTRO APARELHO
-- Publique a mesma versão no GitHub Pages e abra o mesmo endereço HTTPS no outro aparelho.
-- Na seção “Sincronizar entre aparelhos”, cole o código do primeiro aparelho em “Já tem um código deste roteiro?” e selecione “Conectar este aparelho”. Faça isso uma vez por aparelho.
-- Use o mesmo código em cada aparelho. Após conectar, o app carrega o roteiro, documentos e fotos da nuvem e sincroniza alterações quando houver internet.
-- Se o segundo aparelho já tinha dados locais, eles serão mesclados com os dados da conta compartilhada.
+DADOS EXISTENTES
+O SQL tenta copiar paradas das contas anteriores para a tabela compartilhada, uma única vez (não substitui dados já existentes na tabela compartilhada). Para transferir dados que só existem no aparelho, publique os arquivos atualizados e abra o app nesse mesmo aparelho e navegador, com internet. Ele vai carregar os dados locais e enviá-los automaticamente; aguarde o estado “Sincronizado”. Depois, abra o app nos outros aparelhos. Não limpe os dados do navegador antes de confirmar a cópia.
 
-4. OFFLINE E LIMITES
-- O app mantém dados no aparelho e tenta sincronizar automaticamente quando a conexão voltar. Mapas, buscas de lugares e fotos novas exigem internet.
-- Use o mesmo código secreto em todos os aparelhos. Se o perder e não tiver um aparelho conectado onde possa recuperá-lo, não será possível entrar na conta compartilhada.
-- Faça a primeira conexão online em cada aparelho. Não limpe os dados do site sem antes confirmar que a sincronização terminou.
-- Esta versão não oferece sincronização instantânea em tempo real; as alterações são enviadas ao salvar e ao restabelecer a internet. Evite editar a mesma parada offline em vários aparelhos ao mesmo tempo.
-
-SEGURANÇA
-- A URL do projeto e a chave publicável podem ficar no código do navegador. As regras RLS protegem os registros por conta autenticada.
-- O código compartilhado é um segredo de acesso. Qualquer pessoa que o obtenha pode entrar no roteiro. Use apenas aparelhos confiáveis.
-- Não use senha de banco ou chave service_role no app.
+SEGURANÇA E LIMITES
+- Este modo não é privado: todos os usuários do app no projeto compartilham o mesmo roteiro.
+- O público pode ler, criar e alterar dados; o SQL não concede permissão de excluir a linha compartilhada, mas uploads públicos podem ser feitos no bucket.
+- O armazenamento local offline de cada navegador é separado; use online para que mudanças cheguem aos outros aparelhos.
+- O pacote contém apenas URL e chave publicável do projeto. Não inclui a senha direta do banco nem service_role.
+- Troque a senha do banco que foi compartilhada anteriormente.

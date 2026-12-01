@@ -27,7 +27,7 @@ const kvDelete = key => idb('readwrite', store => store.delete(key));
 // a senha do banco e service_role nunca devem ser incluídas neste app.
 const SUPABASE_URL = 'https://hkwqispdafpncvjjwjoh.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_MEQwY-z90SwyXZvZNwtYHw_TCGDUDIw';
-let CLOUD = null, cloudUser = null, cloudBusy = false, localOnly = false, cloudStarting = false, syncCode = null;
+let CLOUD = null, cloudBusy = false, cloudReady = false, cloudStarting = false;
 let DB = {stops:[]};
 let saveQueue = Promise.resolve();
 function setSaveStatus(message, error = false) {
@@ -44,8 +44,8 @@ function save() {
     if (!check || !Array.isArray(check.stops) || check.stops.length !== snapshot.stops.length) {
       throw new Error('A gravação não foi confirmada');
     }
-    setSaveStatus(cloudUser ? 'Salvo neste aparelho · sincronizando…' : 'Salvo neste aparelho');
-    if (cloudUser) syncCloud().catch(error => {
+    setSaveStatus(cloudReady ? 'Salvo neste aparelho · sincronizando…' : 'Salvo neste aparelho');
+    if (cloudReady) syncCloud().catch(error => {
       console.error('Falha ao sincronizar com a nuvem:', error);
       setSaveStatus('Salvo neste aparelho · sincronização pendente', true);
     });
@@ -71,93 +71,30 @@ function loadSupabaseLibrary() {
     document.head.appendChild(script);
   });
 }
-function generateSyncCode() {
-  return Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
-}
-function normalizeSyncCode(value) {
-  const code = String(value || '').replace(/\s+/g, '').toLowerCase();
-  return /^[a-f0-9]{64}$/.test(code) ? code : '';
-}
-async function sharedAccountEmail(code) {
-  const input = new TextEncoder().encode('meu-roteiro-pairing-v1:' + code);
-  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', input));
-  const id = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
-  return id + '@sync.meuroteiro.app';
-}
-async function authenticateSharedAccount(code, createIfMissing = false) {
-  const email = await sharedAccountEmail(code);
-  if (createIfMissing) {
-    const created = await withTimeout(CLOUD.auth.signUp({email, password:code}), 15000, 'Tempo limite ao criar a conta de sincronização');
-    if (!created.error) {
-      if (created.data?.session?.user) return created.data.session.user;
-      // Se a confirmação de e-mail estiver ativa, a sessão não é liberada; tentar entrar deixa o erro claro.
-      const loginAfterSignup = await CLOUD.auth.signInWithPassword({email, password:code});
-      if (!loginAfterSignup.error && loginAfterSignup.data?.user) return loginAfterSignup.data.user;
-      throw loginAfterSignup.error || new Error('Supabase não liberou a sessão após criar a conta.');
-    }
-    if (!/already registered|user already exists|already been registered/i.test(String(created.error.message || ''))) throw created.error;
-  }
-  const result = await withTimeout(CLOUD.auth.signInWithPassword({email, password:code}), 15000, 'Tempo limite ao conectar a conta compartilhada');
-  if (result.error) throw result.error;
-  if (!result.data?.user) throw new Error('O Supabase não retornou uma conta autenticada.');
-  return result.data.user;
-}
 async function startCloud() {
-  if (cloudStarting || cloudUser) return;
+  if (cloudStarting || cloudReady) return;
   cloudStarting = true;
   try {
     const available = await loadSupabaseLibrary();
     if (!available) {
-      localOnly = true;
       setSaveStatus(navigator.onLine ? 'Nuvem indisponível · dados locais preservados' : 'Offline · dados salvos neste aparelho');
       return;
     }
-    CLOUD ||= window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
-    setSaveStatus('Conectando à nuvem automaticamente…');
-    const result = await withTimeout(CLOUD.auth.getSession(), 8000, 'Tempo limite ao verificar a sessão');
-    const session = result?.data?.session;
+    // A sincronização pública não cria sessão nem solicita e-mail, código ou clique.
+    CLOUD ||= window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
+      auth: {persistSession:false, autoRefreshToken:false, detectSessionInUrl:false}
+    });
+    cloudReady = true;
     if (!navigator.onLine) {
-      if (session?.user && syncCode) { cloudUser = session.user; localOnly = false; }
-      else { localOnly = true; setSaveStatus('Offline · dados salvos neste aparelho'); }
+      setSaveStatus('Offline · dados salvos neste aparelho');
       return;
     }
-    syncCode = normalizeSyncCode(await kvGet('sync-code-v1')) || null;
-    let user;
-    if (!syncCode) {
-      // A versão anterior usava uma conta anônima diferente em cada aparelho.
-      // Mantemos os dados locais e criamos uma identidade compartilhável para parear outros aparelhos.
-      syncCode = generateSyncCode();
-      await kvSet('sync-code-v1', syncCode);
-      renderList();
-      if (session?.user?.is_anonymous) {
-        // Converte a sessão anônima já existente em conta compartilhada sem trocar o ID;
-        // assim os dados de nuvem e anexos desta instalação antiga continuam acessíveis.
-        const expectedEmail = await sharedAccountEmail(syncCode);
-        const upgraded = await CLOUD.auth.updateUser({email:expectedEmail, password:syncCode});
-        if (upgraded.error) throw upgraded.error;
-        user = upgraded.data?.user;
-        if (user?.email !== expectedEmail || user?.is_anonymous) throw new Error('Desative a confirmação de e-mail no Supabase para concluir o pareamento.');
-      } else {
-        if (session?.user) await CLOUD.auth.signOut({scope:'local'});
-        user = await authenticateSharedAccount(syncCode, true);
-      }
-    } else {
-      const email = await sharedAccountEmail(syncCode);
-      if (session?.user?.email === email) user = session.user;
-      else user = await authenticateSharedAccount(syncCode, true);
-    }
-    if (user) await activateCloud(user);
-    else setSaveStatus('Conta compartilhada não foi autenticada.', true);
+    setSaveStatus('Conectando à base compartilhada…');
+    await activateCloud();
   } catch (error) {
-    console.warn('Conexão compartilhada com a nuvem falhou; o app segue em modo local:', error);
-    const detail = String(error?.message || '');
-    if (/email not confirmed|confirmation|confirm your email/i.test(detail)) {
-      setSaveStatus('Desative a confirmação de e-mail no Supabase para ativar a sincronização sem e-mail.', true);
-    } else if (/invalid login credentials|user not found/i.test(detail)) {
-      setSaveStatus('Não foi possível entrar na conta compartilhada. Confira o código de sincronização.', true);
-    } else {
-      setSaveStatus('Nuvem indisponível · dados locais preservados. Confira Email ativo no Supabase.', true);
-    }
+    console.warn('Conexão pública indisponível; o app segue em modo local:', error);
+    cloudReady = false;
+    setSaveStatus('Nuvem indisponível · dados locais preservados', true);
   } finally {
     cloudStarting = false;
   }
@@ -167,8 +104,7 @@ async function startApp() {
   // O pedido para manter os dados é opcional; nunca deve impedir a abertura do app.
   try { navigator.storage?.persist?.().catch(() => {}); } catch {}
   try {
-    const [oldMeta, stored, storedSyncCode] = await withTimeout(Promise.all([kvGet('meta'), kvGet('data-v5'), kvGet('sync-code-v1')]), 10000, 'Tempo limite ao abrir o armazenamento local');
-    syncCode = normalizeSyncCode(storedSyncCode) || null;
+    const [oldMeta, stored] = await withTimeout(Promise.all([kvGet('meta'), kvGet('data-v5')]), 10000, 'Tempo limite ao abrir o armazenamento local');
     DB = stored && Array.isArray(stored.stops) ? stored : {stops:[]};
     localOnly = true;
     renderList(Boolean(oldMeta && !stored));
@@ -181,26 +117,30 @@ async function startApp() {
     app.innerHTML = '<div class="card"><h3>O armazenamento demorou para responder</h3><p>Seus dados não foram apagados. Atualize a página e tente novamente. Se continuar, abra o mesmo endereço no navegador em que criou o roteiro e não limpe os dados do site.</p><button onclick="location.reload()">Tentar novamente</button></div>';
   }
 }
-async function activateCloud(user) {
-  if(!CLOUD || !user || (cloudUser?.id===user.id && cloudBusy)) return;
-  cloudUser=user; localOnly=false; cloudBusy=true; setSaveStatus('Sincronizando roteiro…');
+async function activateCloud() {
+  if (!CLOUD || !cloudReady || cloudBusy || !navigator.onLine) return;
+  cloudBusy = true;
+  setSaveStatus('Sincronizando roteiro compartilhado…');
   try {
-    const {data,error}=await CLOUD.from('trip_data').select('payload').eq('user_id',user.id).maybeSingle();
-    if(error) throw error;
-    const cloudStops=data?.payload?.stops||[];
-    const merged=new Map(cloudStops.map(stop=>[stop.id,stop]));
-    for(const stop of DB.stops) merged.set(stop.id,{...(merged.get(stop.id)||{}),...stop});
-    DB.stops=[...merged.values()];
+    const {data, error} = await CLOUD.from('shared_trip_data').select('payload').eq('id','shared').maybeSingle();
+    if (error) throw error;
+    const cloudStops = data?.payload?.stops || [];
+    const merged = new Map(cloudStops.map(stop => [stop.id, stop]));
+    // Mantém dados locais existentes; itens da nuvem são preservados quando não há cópia local.
+    for (const stop of DB.stops) merged.set(stop.id, {...(merged.get(stop.id)||{}), ...stop});
+    DB.stops = [...merged.values()];
     await fetchCloudFiles();
-    await kvSet('data-v5',JSON.parse(JSON.stringify(DB)));
+    await kvSet('data-v5', JSON.parse(JSON.stringify(DB)));
     await syncCloud(true);
-    renderList(); setSaveStatus('Sincronizado automaticamente na nuvem');
-    return true;
-  } catch(error) {
-    console.error('Falha na sincronização inicial:',error);
-    renderList(); setSaveStatus('Sem acesso à nuvem · dados locais preservados',true);
-    return false;
-  } finally { cloudBusy=false; }
+    renderList();
+    setSaveStatus('Sincronizado automaticamente · acesso público');
+  } catch (error) {
+    console.error('Falha na sincronização inicial:', error);
+    renderList();
+    setSaveStatus('Sem acesso à nuvem · dados locais preservados', true);
+  } finally {
+    cloudBusy = false;
+  }
 }
 async function fetchCloudFiles() {
   for(const stop of DB.stops){
@@ -214,27 +154,41 @@ async function fetchCloudFiles() {
     }
   }
 }
-let cloudSyncQueue=Promise.resolve();
-function syncCloud(force=false) {
-  if(!CLOUD||!cloudUser) return Promise.resolve();
-  if(cloudBusy&&!force) return Promise.resolve();
-  cloudSyncQueue=cloudSyncQueue.catch(()=>{}).then(()=>performCloudSync());
+let cloudSyncQueue = Promise.resolve();
+function syncCloud() {
+  if (!CLOUD || !cloudReady || !navigator.onLine) return Promise.resolve();
+  cloudSyncQueue = cloudSyncQueue.catch(() => {}).then(() => performCloudSync());
   return cloudSyncQueue;
 }
 async function performCloudSync() {
-  if(!CLOUD||!cloudUser) return;
-  const user=cloudUser;
-  for(const stop of DB.stops){
-    for(const doc of (stop.docs||[])){
-      const bytes=await kvGet('f5:'+doc.id);
-      if(bytes){const path=`${user.id}/${stop.id}/${doc.id}`;const {error}=await CLOUD.storage.from('trip-files').upload(path,new Blob([bytes],{type:doc.type||'application/octet-stream'}),{upsert:true,contentType:doc.type||'application/octet-stream'});if(error)throw error;doc.storagePath=path;}
+  if (!CLOUD || !cloudReady || !navigator.onLine) return;
+  for (const stop of DB.stops) {
+    for (const doc of (stop.docs || [])) {
+      const bytes = await kvGet('f5:' + doc.id);
+      if (bytes) {
+        const path = doc.storagePath || `shared/${stop.id}/${doc.id}`;
+        const type = doc.type || 'application/octet-stream';
+        const {error} = await CLOUD.storage.from('trip-files').upload(path, new Blob([bytes], {type}), {upsert:true, contentType:type});
+        if (error) throw error;
+        doc.storagePath = path;
+      }
     }
-    if(stop.photo){const bytes=await kvGet('p5:'+stop.id);if(bytes){const path=`${user.id}/${stop.id}/photo`;const {error}=await CLOUD.storage.from('trip-files').upload(path,new Blob([bytes],{type:stop.photo.type||'image/jpeg'}),{upsert:true,contentType:stop.photo.type||'image/jpeg'});if(error)throw error;stop.photo.storagePath=path;}}
+    if (stop.photo) {
+      const bytes = await kvGet('p5:' + stop.id);
+      if (bytes) {
+        const path = stop.photo.storagePath || `shared/${stop.id}/photo`;
+        const type = stop.photo.type || 'image/jpeg';
+        const {error} = await CLOUD.storage.from('trip-files').upload(path, new Blob([bytes], {type}), {upsert:true, contentType:type});
+        if (error) throw error;
+        stop.photo.storagePath = path;
+      }
+    }
   }
-  const payload=JSON.parse(JSON.stringify(DB));
-  const {error}=await CLOUD.from('trip_data').upsert({user_id:user.id,payload,updated_at:new Date().toISOString()},{onConflict:'user_id'});
-  if(error)throw error;
-  await kvSet('data-v5',payload); setSaveStatus('Sincronizado automaticamente na nuvem');
+  const payload = JSON.parse(JSON.stringify(DB));
+  const {error} = await CLOUD.from('shared_trip_data').upsert({id:'shared', payload, updated_at:new Date().toISOString()}, {onConflict:'id'});
+  if (error) throw error;
+  await kvSet('data-v5', payload);
+  setSaveStatus('Sincronizado automaticamente · acesso público');
 }
 
 function renderList(legacyDataFound = false) {
@@ -242,53 +196,17 @@ function renderList(legacyDataFound = false) {
   const header=document.querySelector('header');
   let account=$('#accountActions',header);
   if(!account){account=document.createElement('span');account.id='accountActions';account.style.cssText='display:flex;gap:6px;align-items:center';header.appendChild(account);}
-  account.innerHTML=cloudUser?`<span class="muted">☁️ Sincronização automática</span><button id="cloudSyncNow" class="small sec">Sincronizar</button>`:`<span class="muted">☁️ Conexão automática</span>`;
-  $('#cloudSyncNow')?.addEventListener('click',()=>syncCloud(true).catch(()=>setSaveStatus('Falha ao sincronizar · dados locais preservados',true)));
+  account.innerHTML='<span class="muted">☁️ Sincronização automática</span>';
   const stops = [...DB.stops].sort((a,b) => (a.date || '').localeCompare(b.date || '') || (a.time || '').localeCompare(b.time || ''));
   const legacyNotice = legacyDataFound ? '<div class="card"><b>Aviso sobre a versão anterior</b><p class="muted">Os dados antigos continuam guardados neste navegador, mas eram criptografados. Esta versão sem senha não consegue mostrá-los automaticamente; eles não foram apagados.</p></div>' : '';
-  const pairingCard = `<div class="card"><h3>🔗 Sincronizar entre aparelhos</h3><p class="muted">A conexão anônima anterior criava uma conta diferente em cada aparelho. Agora use um código de sincronização para entrar na mesma conta em todos os seus aparelhos. O código é secreto: quem o tiver poderá acessar seu roteiro.</p>${syncCode ? `<label for="pairCodeDisplay">Seu código de sincronização</label><div class="row"><input id="pairCodeDisplay" type="password" readonly value="${syncCode}" autocomplete="off"><button id="togglePairCode" class="small sec">Mostrar</button><button id="copyPairCode" class="small sec">Copiar</button></div><small class="muted">Guarde este código em local seguro. Digite-o uma vez nos outros aparelhos.</small>` : '<p class="muted">O código será criado automaticamente quando a nuvem conectar.</p>'}<label for="joinSyncCode">Já tem um código deste roteiro?</label><input id="joinSyncCode" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Cole o código de 64 caracteres"><button id="joinSharedAccount" class="sec">Conectar este aparelho</button><small id="pairMsg" class="muted"></small></div>`;
-  app.innerHTML = `${legacyNotice}${pairingCard}<div class="card"><h3>Nova parada</h3>
+  const publicNotice = '<div class="card" style="border:1px solid #d99b45;background:#35291a;color:#ffe3ad"><b>Acesso público ativado</b><p>O roteiro e os documentos são compartilhados sem login. Qualquer pessoa que conheça o app e o projeto pode ler, alterar ou adicionar dados. Não guarde passaportes, vouchers privados ou outros documentos sensíveis.</p></div>';
+  app.innerHTML = `${publicNotice}${legacyNotice}<div class="card"><h3>Nova parada</h3>
     <label for="name">Nome da parada</label><input id="name" placeholder="Ex.: Mercado de Pinheiros">
     <label for="location">Localização (endereço, bairro ou coordenadas)</label><input id="location" placeholder="Ex.: Rua Pedro Cristi, 89, São Paulo ou -23.56, -46.69">
     <label for="date">Data</label><input id="date" type="date">
     <label for="time">Horário</label><input id="time" type="time">
     <div class="row"><button id="add">Buscar local e adicionar</button><button id="addGps" class="sec">Usar minha posição</button></div><p class="muted" id="msg"></p></div>
     <h3>Roteiro</h3>${stops.map(s => `<div class="card"><b>${esc(s.title)}</b><br><small>${esc(s.date || 'sem data')}${s.time ? ` · ${esc(s.time)}` : ''}${s.location ? ` · 📍 ${esc(s.location)}` : ''} · 📎 ${(s.docs||[]).length} · 💡 ${(s.tips||[]).length}</small><br><button class="small" data-open="${s.id}">Abrir</button></div>`).join('') || '<p class="muted">Nenhuma parada ainda.</p>'}`;
-  $('#togglePairCode')?.addEventListener('click', () => {
-    const field = $('#pairCodeDisplay');
-    const reveal = field.type === 'password'; field.type = reveal ? 'text' : 'password';
-    $('#togglePairCode').textContent = reveal ? 'Ocultar' : 'Mostrar';
-  });
-  $('#copyPairCode')?.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(syncCode); $('#pairMsg').textContent = 'Código copiado. Guarde-o em local seguro.'; }
-    catch { const field = $('#pairCodeDisplay'); field.type = 'text'; field.select(); $('#pairMsg').textContent = 'Selecione e copie o código. Guarde-o em local seguro.'; }
-  });
-  $('#joinSharedAccount')?.addEventListener('click', async () => {
-    const code = normalizeSyncCode($('#joinSyncCode').value);
-    const message = $('#pairMsg');
-    if (!code) { message.textContent = 'Cole o código completo de 64 caracteres hexadecimais.'; return; }
-    if (!CLOUD) { message.textContent = 'A conexão ainda não está disponível. Verifique a internet e tente novamente.'; return; }
-    if (code === syncCode && cloudUser) { message.textContent = 'Este aparelho já está conectado a essa conta.'; return; }
-    $('#joinSharedAccount').disabled = true; message.textContent = 'Conectando e sincronizando…';
-    const previousCode = syncCode;
-    let authenticated = false;
-    try {
-      syncCode = code; await kvSet('sync-code-v1', code);
-      cloudUser = null;
-      const user = await authenticateSharedAccount(code, false);
-      authenticated = true;
-      const synced = await activateCloud(user);
-      if (!synced) throw new Error('Conta autenticada, mas o banco não confirmou a sincronização.');
-      message.textContent = 'Aparelho conectado. O roteiro foi sincronizado.'; renderList();
-    } catch (error) {
-      console.error('Falha ao parear aparelho:', error);
-      if (!authenticated) {
-        syncCode = previousCode || null;
-        if (previousCode) await kvSet('sync-code-v1', previousCode); else await kvDelete('sync-code-v1');
-      }
-      message.textContent = authenticated ? 'Conta conectada, mas a sincronização falhou. Confira as regras e tabelas do Supabase.' : 'Não foi possível conectar. Confira o código e se Email está ativo no Supabase.';
-    } finally { $('#joinSharedAccount') && ($('#joinSharedAccount').disabled = false); }
-  });
   $('#add').onclick = async () => {
     const title = $('#name').value.trim();
     const location = $('#location').value.trim() || title;
@@ -345,7 +263,7 @@ function renderStop(id, tab = 'docs') {
   const encodedDestination = encodeURIComponent(mapDestination);
   const mapUrl = mapDestination ? `https://maps.google.com/maps?output=embed&q=${encodedDestination}&z=17` : '';
   const directionsUrl = mapDestination ? `https://www.google.com/maps/dir/?api=1&destination=${encodedDestination}` : '';
-  app.innerHTML = `<button class="small sec" id="back">← Voltar</button><div class="stop-layout"><section class="stop-main"><div class="card"><h3>${esc(stop.title)}</h3>
+  app.innerHTML = `<div class="card" style="border:1px solid #d99b45;background:#35291a;color:#ffe3ad"><b>Acesso público ativado</b><p>Este roteiro e seus anexos podem ser lidos e alterados por qualquer pessoa com acesso ao app e ao projeto. Não inclua documentos sensíveis.</p></div><button class="small sec" id="back">← Voltar</button><div class="stop-layout"><section class="stop-main"><div class="card"><h3>${esc(stop.title)}</h3>
     <small>${esc(stop.date || 'Sem data')}${stop.time ? ` · ${esc(stop.time)}` : ''}</small>
     <label for="stopLocation">Localização usada no mapa</label><input id="stopLocation" value="${esc(stop.location || coordinates || '')}" placeholder="Endereço, bairro, ponto de referência ou latitude, longitude">
     <button class="small" id="saveLocation">Salvar localização e atualizar mapa</button><p id="locationStatus" class="muted"></p>
@@ -530,7 +448,7 @@ function tabTips(stop) {
 }
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(()=>{});
 window.addEventListener('online', () => {
-  if (cloudUser) syncCloud().catch(() => setSaveStatus('Sincronização pendente · tentando novamente', true));
+  if (cloudReady) syncCloud().catch(() => setSaveStatus('Sincronização pendente · tentando novamente', true));
   else startCloud();
 });
 startApp();
